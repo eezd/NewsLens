@@ -1,0 +1,264 @@
+<script setup lang="ts">
+import type { Coverage } from "@@/apis/admin/ai"
+import type { Page } from "@@/apis/admin/jobs"
+import type { DailyReport } from "@@/apis/news"
+import type { ReportItem } from "./apis"
+import { buildAIReportApi, getAICoverageApi } from "@@/apis/admin/ai"
+import { getReportApi } from "@@/apis/news"
+import ReportBody from "@@/components/ReportBody.vue"
+import { usePageRequest } from "@@/composables/usePageRequest"
+import { shanghaiTime, sourceName, yesterdayShanghai } from "@@/utils/news"
+import { getReportsApi } from "./apis"
+
+const day = ref(yesterdayShanghai())
+const coverage = ref<Coverage>()
+const coverageRequest = usePageRequest()
+const request = usePageRequest()
+const operation = usePageRequest()
+const previewRequest = usePageRequest()
+const data = ref<Page<ReportItem>>()
+const page = ref(1)
+const filters = reactive({ date_from: "", date_to: "" })
+const message = ref("")
+const visible = ref(false)
+const preview = ref<DailyReport>()
+const states: Record<string, string> = { published: "已发布", not_due: "未到生成时间", incomplete: "数据不完整", empty: "无可汇总内容", ready: "可生成", queued: "排队中", running: "生成中", failed: "生成失败", cancelled: "已取消" }
+function load() {
+  data.value = undefined
+  return request.run(() => getReportsApi({ ...filters, page: page.value, page_size: 15 }), value => data.value = value)
+}
+function check() {
+  coverage.value = undefined
+  void coverageRequest.run(() => getAICoverageApi(day.value), value => coverage.value = value, "覆盖状态读取失败，请检查日期和管理会话")
+}
+function generate(date: string) {
+  if (operation.loading.value) return
+  void operation.run(() => buildAIReportApi(date), () => {
+    message.value = `已提交 ${date} 日报任务；发布前仍将复核快照和全部引用。`
+    void load()
+    if (date === day.value) check()
+  }, "任务未提交。请检查到期时间、来源、全文、逐条分析和 AI 配置；不会放宽条件。")
+}
+function open(date: string) {
+  visible.value = true
+  preview.value = undefined
+  void previewRequest.run(() => getReportApi(date), value => preview.value = value, "已发布日报读取失败")
+}
+watch(day, () => {
+  coverage.value = undefined
+  coverageRequest.invalidate()
+  coverageRequest.error.value = ""
+})
+watch(() => [filters.date_from, filters.date_to], () => {
+  if (page.value !== 1) page.value = 1
+  else void load()
+})
+watch(page, load)
+onMounted(load)
+</script>
+
+<template>
+  <div class="stack">
+    <div class="page-heading">
+      <div><h1>日报管理</h1><p>完整优先，固定快照，发布前复核全部引用。</p></div><el-button :loading="request.loading.value" @click="load">
+        刷新记录
+      </el-button>
+    </div><section class="panel gate">
+      <div class="gate-title">
+        <span class="icon" aria-hidden="true">verified</span><div><h2>完整性门控</h2><p>北京时间次日 08:00 开始生成，并非保证发布时间。</p></div>
+      </div><div class="toolbar">
+        <input v-model="day" type="date" aria-label="日报日期"><el-button :loading="coverageRequest.loading.value" :disabled="!day" @click="check">
+          检查来源与分析覆盖
+        </el-button><el-button type="primary" :disabled="!coverage?.can_generate || operation.loading.value" @click="generate(day)">
+          提交正式日报任务
+        </el-button>
+      </div><p v-if="coverageRequest.error.value" role="alert" class="notice error">
+        {{ coverageRequest.error.value }}
+      </p><div v-if="coverage" class="coverage">
+        <span class="badge" :class="coverage.complete ? 'success' : 'warning'">{{ coverage.complete ? '覆盖完整' : '覆盖未齐' }}</span><span>原文 {{ coverage.articles }} · 分析 {{ coverage.analyses }}</span><span>待补 {{ coverage.pending_details }} · 受限 {{ coverage.restricted_articles }} · 缺少分析 {{ coverage.missing_analyses }}</span><ul>
+          <li v-for="source in coverage.enabled_sources" :key="source">
+            {{ sourceName(source) }}：{{ coverage.scanned_sources.includes(source) ? '列表覆盖完成' : '列表覆盖未完成' }}
+          </li>
+        </ul><ul v-if="coverage.blockers.length" class="blockers">
+          <li v-for="blocker in coverage.blockers" :key="blocker">
+            {{ blocker }}
+          </li>
+        </ul><p v-if="!coverage.due">
+          尚未到次日 08:00，不可提交。
+        </p>
+      </div>
+    </section><p v-if="message" role="status" class="notice">
+      {{ message }}
+    </p><p v-if="request.error.value || operation.error.value" role="alert" class="notice error">
+      {{ request.error.value || operation.error.value }}
+    </p><section class="panel records">
+      <div class="records-heading">
+        <h2>日期记录</h2><div class="toolbar">
+          <label>从 <input v-model="filters.date_from" type="date" aria-label="日报记录开始日期"></label><label>至 <input v-model="filters.date_to" type="date" aria-label="日报记录结束日期"></label>
+        </div>
+      </div><p v-if="request.loading.value" role="status">
+        正在读取日报记录…
+      </p><div class="table-scroll">
+        <el-table :data="data?.items ?? []" empty-text="暂无日期记录">
+          <el-table-column label="日期" min-width="130">
+            <template #default="scope">
+              <span class="mono">{{ scope.row.report_date }}</span>
+            </template>
+          </el-table-column><el-table-column label="状态" min-width="140">
+            <template #default="scope">
+              <span class="badge" :class="scope.row.state === 'published' ? 'success' : scope.row.state === 'failed' ? 'error' : 'warning'">{{ states[scope.row.state] ?? scope.row.state }}</span>
+            </template>
+          </el-table-column><el-table-column label="原文 / 分析" min-width="110">
+            <template #default="scope">
+              {{ scope.row.coverage.articles }} / {{ scope.row.coverage.analyses }}
+            </template>
+          </el-table-column><el-table-column label="阻塞原因 / 发布信息" min-width="250">
+            <template #default="scope">
+              <p v-if="scope.row.published_report">
+                版本 {{ scope.row.published_report.revision }} · {{ shanghaiTime(scope.row.published_report.published_at) }}
+              </p><p v-for="blocker in scope.row.blockers" :key="blocker" class="blocker">
+                {{ blocker }}
+              </p><span v-if="!scope.row.blockers.length && !scope.row.published_report">无额外阻塞</span>
+            </template>
+          </el-table-column><el-table-column label="操作" min-width="160">
+            <template #default="scope">
+              <el-button v-if="scope.row.published_report" text @click="open(scope.row.report_date)">
+                预览日报
+              </el-button><el-button v-if="scope.row.can_generate" text :disabled="operation.loading.value" @click="generate(scope.row.report_date)">
+                生成日报
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div><nav v-if="data?.total" class="pagination">
+        <el-button :disabled="page <= 1" @click="page--">
+          上一页
+        </el-button><span>第 {{ page }} 页 · 共 {{ data.total }} 天</span><el-button :disabled="page * data.page_size >= data.total" @click="page++">
+          下一页
+        </el-button>
+      </nav>
+    </section>
+  </div><el-dialog v-model="visible" title="已发布日报预览" width="900px" @closed="previewRequest.invalidate()">
+    <p v-if="previewRequest.loading.value" role="status">
+      正在读取…
+    </p><p v-else-if="previewRequest.error.value" role="alert">
+      {{ previewRequest.error.value }}
+    </p><ReportBody v-else-if="preview" :report="preview" />
+  </el-dialog>
+</template>
+
+<style scoped lang="scss">
+.stack > .page-heading {
+  margin-bottom: 8px;
+}
+.gate-title {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+.gate-title > .icon {
+  font-size: 28px;
+  padding: 12px;
+  background: #edf3f5;
+  color: #003441;
+  border-radius: 8px;
+  box-sizing: content-box;
+}
+.gate-title h2 {
+  margin: 0 0 4px;
+}
+.gate-title p {
+  font-size: var(--font-size-small);
+  color: var(--muted);
+  margin: 0;
+}
+input {
+  border: 1px solid var(--line);
+  padding: 7px 10px;
+  border-radius: 4px;
+  background: #fff;
+  max-width: 100%;
+  box-sizing: border-box;
+  font-size: var(--font-size-body);
+}
+.coverage {
+  padding: 20px;
+  margin-top: 24px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: var(--font-size-body);
+}
+.coverage ul {
+  width: 100%;
+  margin: 0;
+  line-height: 1.9;
+}
+.blockers,
+.blocker {
+  color: #a15a10;
+}
+.blocker {
+  font-size: var(--font-size-small);
+  margin: 4px 0;
+}
+.coverage p {
+  margin: 0;
+}
+.records-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+.records-heading h2 {
+  margin: 0;
+}
+.records-heading label {
+  font-size: var(--font-size-body);
+}
+.records {
+  padding-bottom: 8px;
+}
+.el-table p {
+  margin-bottom: 4px;
+  font-size: var(--font-size-small);
+}
+.notice {
+  font-size: var(--font-size-small);
+}
+@media (max-width: 767px) {
+  .gate-title {
+    align-items: flex-start;
+  }
+  .gate-title h2 {
+    font-size: 18px;
+  }
+  .gate .toolbar {
+    align-items: stretch;
+  }
+  .gate .toolbar > input {
+    width: 100%;
+  }
+  .gate .toolbar > .el-button {
+    width: 100%;
+  }
+  .records-heading > .toolbar {
+    width: 100%;
+  }
+  .records-heading label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+  }
+  .records-heading input {
+    flex: 1;
+  }
+}
+</style>

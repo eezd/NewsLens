@@ -1,0 +1,150 @@
+import calendar
+from datetime import date
+from uuid import UUID
+
+from pydantic import HttpUrl, TypeAdapter
+from sqlalchemy import select
+
+from app.ai.skills import DailyReportResult, ReadableNewsAnalysisResult
+from app.api.errors import ApiError
+from app.core.time import SHANGHAI, day_window
+from app.db.models import DailyReport, NewsAnalysis, NewsArticle
+from app.services.reports import Coverage
+
+
+async def current_analyses(session, start=None, end=None, analysis_id: UUID | None = None):
+    statement = select(NewsAnalysis).where(
+        NewsAnalysis.status == "published", NewsAnalysis.is_current.is_(True)
+    )
+    if analysis_id:
+        statement = statement.where(NewsAnalysis.id == analysis_id)
+    if start is not None:
+        articles = (
+            await session.scalars(
+                select(NewsArticle).where(
+                    NewsArticle.published_at >= start,
+                    NewsArticle.published_at < end,
+                    NewsArticle.content_status == "ready",
+                )
+            )
+        ).all()
+        by_id = {article.id: article for article in articles}
+        if not by_id:
+            return []
+        statement = statement.where(NewsAnalysis.news_id.in_(by_id))
+        analyses = (await session.scalars(statement)).all()
+    else:
+        analyses = (await session.scalars(statement)).all()
+        ids = {analysis.news_id for analysis in analyses}
+        articles = (
+            (await session.scalars(select(NewsArticle).where(NewsArticle.id.in_(ids)))).all()
+            if ids
+            else []
+        )
+        by_id = {article.id: article for article in articles}
+    pairs = [
+        (analysis, by_id[analysis.news_id])
+        for analysis in analyses
+        if analysis.news_id in by_id
+        and analysis.news_revision == by_id[analysis.news_id].revision
+        and by_id[analysis.news_id].content_status == "ready"
+    ]
+    return sorted(pairs, key=lambda pair: (pair[1].published_at, pair[0].id), reverse=True)
+
+
+def safe_source_url(value: str) -> str:
+    # 采集结果属于外部输入，链接不能执行脚本或带出凭据。
+    source_url = TypeAdapter(HttpUrl).validate_python(value)
+    if source_url.username or source_url.password:
+        raise ValueError("原文链接不得包含凭据")
+    return str(source_url)
+
+
+def analysis_dto(analysis: NewsAnalysis, article: NewsArticle) -> dict:
+    return {
+        "id": str(analysis.id),
+        "source": article.source,
+        "source_url": safe_source_url(article.canonical_url),
+        "published_at": article.published_at,
+        "generated_at": analysis.generated_at,
+        "result": ReadableNewsAnalysisResult.model_validate(analysis.result).model_dump(
+            mode="json"
+        ),
+    }
+
+
+def visible_report(report: DailyReport) -> bool:
+    return (
+        report.status == "published"
+        and report.is_current
+        and report.published_at is not None
+        and Coverage.model_validate(report.coverage).complete
+    )
+
+
+async def calendar_data(session, month: str) -> dict:
+    year, number = map(int, month.split("-"))
+    start_day = date(year, number, 1)
+    length = calendar.monthrange(year, number)[1]
+    start, _ = day_window(start_day)
+    _, end = day_window(date(year, number, length))
+    pairs = await current_analyses(session, start, end)
+    counts: dict[date, int] = {}
+    for _, article in pairs:
+        day = article.published_at.astimezone(SHANGHAI).date()
+        counts[day] = counts.get(day, 0) + 1
+    reports = (
+        await session.scalars(
+            select(DailyReport).where(
+                DailyReport.report_date >= start_day,
+                DailyReport.report_date <= date(year, number, length),
+                DailyReport.status == "published",
+                DailyReport.is_current.is_(True),
+            )
+        )
+    ).all()
+    published = {report.report_date for report in reports if visible_report(report)}
+    return {
+        "timezone": "Asia/Shanghai",
+        "month": month,
+        "days": [
+            {
+                "date": day.isoformat(),
+                "analysis_count": counts.get(day, 0),
+                "report_status": "published" if day in published else "waiting",
+            }
+            for day in (date(year, number, index) for index in range(1, length + 1))
+        ],
+    }
+
+
+async def report_data(session, day: date) -> dict:
+    report = (
+        await session.scalars(
+            select(DailyReport).where(
+                DailyReport.report_date == day,
+                DailyReport.status == "published",
+                DailyReport.is_current.is_(True),
+            )
+        )
+    ).one_or_none()
+    if report is None or not visible_report(report):
+        raise ApiError(404, "该日期暂无已发布日报")
+    return report_dto(report)
+
+
+def report_dto(report: DailyReport) -> dict:
+    result = DailyReportResult.model_validate(report.result)
+    result.validate_references(
+        {
+            UUID(value["analysis_id"] if isinstance(value, dict) else value)
+            for value in report.input_snapshot
+        }
+    )
+    return {
+        "id": str(report.id),
+        "report_date": report.report_date,
+        "revision": report.revision,
+        "published_at": report.published_at,
+        "result": result.model_dump(mode="json"),
+    }

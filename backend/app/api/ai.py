@@ -1,0 +1,194 @@
+from datetime import date
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Request
+from pydantic import Field
+from sqlalchemy import select
+
+from app.ai.client import AIClient
+from app.ai.config import AIConfig, AIError, CredentialStore, EnableAI, Purpose, SaveAIConfig
+from app.ai.service import enqueue_analysis, enqueue_daily
+from app.ai.skill_store import SkillStore
+from app.api.errors import ApiError, success
+from app.api.routes import Admin, resources
+from app.api.schemas import StrictModel
+from app.crawling.service import make_queue
+from app.db.models import Job, NewsArticle, SourceState
+from app.services.admin_queries import coverage_dto
+
+router = APIRouter(prefix="/api/v1/admin/ai")
+
+
+async def configured(resource, purpose):
+    store = CredentialStore(resource)
+    value = await store.current(purpose)
+    if value is None:
+        raise ApiError(409, "请先保存上游配置")
+    client = AIClient(AIConfig.model_validate(value["config"]), store.decrypt(value, purpose))
+    return store, value, client
+
+
+@router.get("/settings")
+async def settings(request: Request, _admin: Admin):
+    store = CredentialStore(resources(request))
+    result = {}
+    async with resources(request).sessions() as session:
+        for purpose in ("realtime", "daily"):
+            skill = await SkillStore(session).current(purpose)
+            result[purpose] = {
+                **store.public(await store.current(purpose, session=session)),
+                "skill": {"revision": skill["revision"], "hash": skill["hash"]},
+            }
+    return success(result)
+
+
+@router.put("/settings/{purpose}")
+async def save(purpose: Purpose, body: SaveAIConfig, request: Request, _admin: Admin):
+    return success(await CredentialStore(resources(request)).save(purpose, body))
+
+
+@router.post("/settings/{purpose}/models")
+async def models(purpose: Purpose, request: Request, _admin: Admin):
+    _, _, client = await configured(resources(request), purpose)
+    try:
+        return success(await client.models())
+    except AIError as error:
+        raise ApiError(502, "获取模型失败：" + str(error)) from error
+
+
+@router.post("/settings/{purpose}/test")
+async def test(purpose: Purpose, request: Request, _admin: Admin):
+    store, value, client = await configured(resources(request), purpose)
+    try:
+        usage = await client.probe()
+    except AIError as error:
+        raise ApiError(502, "配置测试失败：" + str(error)) from error
+    result = await store.mark_verified(purpose, value["config_hash"])
+    return success({**result, "usage": usage})
+
+
+@router.post("/settings/{purpose}/enable")
+async def enable(purpose: Purpose, body: EnableAI, request: Request, _admin: Admin):
+    return success(await CredentialStore(resources(request)).enable(purpose, body.enabled))
+
+
+@router.get("/jobs")
+async def ai_jobs(request: Request, _admin: Admin):
+    async with resources(request).sessions() as session:
+        rows = (
+            await session.scalars(
+                select(Job)
+                .where(Job.kind.in_(("analyze_news", "build_daily_report")))
+                .order_by(Job.enqueued_at.desc())
+                .limit(100)
+            )
+        ).all()
+        return success(
+            [
+                {
+                    "id": job.id.hex,
+                    "kind": job.kind,
+                    "status": job.status,
+                    "last_error": job.last_error,
+                    "progress": job.progress,
+                }
+                for job in rows
+            ]
+        )
+
+
+class AnalyzeBatch(StrictModel):
+    news_ids: list[UUID] = Field(min_length=1, max_length=100)
+
+
+@router.post("/analyses")
+async def analyze(body: AnalyzeBatch, request: Request, _admin: Admin):
+    resource = resources(request)
+    queue = make_queue(resource)
+    async with resource.sessions.begin() as session:
+        rows = list(
+            (
+                await session.scalars(
+                    select(NewsArticle)
+                    .where(NewsArticle.id.in_(body.news_ids))
+                    .order_by(NewsArticle.id)
+                )
+            ).all()
+        )
+        if len(rows) != len(set(body.news_ids)):
+            raise ApiError(404, "有新闻不存在")
+        if any(row.content_status != "ready" or not row.body_text for row in rows):
+            raise ApiError(409, "只能分析已取得全文的新闻")
+        ids = []
+        for row in rows:
+            job_id = await enqueue_analysis(resource, queue, session, row, historical=True)
+            if job_id is None:
+                raise ApiError(409, "请先测试并启用实时分析配置")
+            ids.append(str(job_id))
+    return success({"job_ids": ids})
+
+
+@router.get("/news")
+async def news(request: Request, _admin: Admin):
+    async with resources(request).sessions() as session:
+        rows = (
+            await session.scalars(
+                select(NewsArticle)
+                .order_by(NewsArticle.published_at.desc(), NewsArticle.id)
+                .limit(100)
+            )
+        ).all()
+        return success(
+            [
+                {
+                    "id": str(row.id),
+                    "title": row.title,
+                    "source": row.source,
+                    "content_status": row.content_status,
+                    "revision": row.revision,
+                    "published_at": row.published_at,
+                }
+                for row in rows
+            ]
+        )
+
+
+@router.get("/reports/{day}/coverage")
+async def coverage(day: date, request: Request, _admin: Admin):
+    async with resources(request).sessions() as session:
+        return success(await coverage_dto(session, day))
+
+
+@router.post("/reports/{day}")
+async def report(day: date, request: Request, _admin: Admin):
+    resource = resources(request)
+    async with resource.sessions.begin() as session:
+        try:
+            job_id = await enqueue_daily(resource, make_queue(resource), session, day)
+        except AIError as error:
+            raise ApiError(409, "请先测试并启用日报配置") from error
+    return success({"job_id": str(job_id)})
+
+
+@router.post("/jobs/{job_id}/retry")
+async def retry(job_id: UUID, request: Request, _admin: Admin):
+    resource = resources(request)
+    queue = make_queue(resource)
+    async with resource.sessions.begin() as session:
+        job = await session.get(Job, job_id, with_for_update=True)
+        if (
+            not job
+            or job.kind not in ("analyze_news", "build_daily_report")
+            or job.status != "failed"
+        ):
+            raise ApiError(409, "只允许显式重试失败的 AI 任务；取消任务不自动重建")
+        if job.kind == "build_daily_report":
+            await session.scalars(
+                select(SourceState).order_by(SourceState.source).with_for_update()
+            )
+        retry_id = await queue.enqueue(
+            job.kind, job.payload, "ai:retry:" + uuid4().hex, session=session
+        )
+        new_job = await session.get(Job, retry_id)
+        new_job.progress = dict(job.progress)
+    return success({"job_id": str(retry_id)})

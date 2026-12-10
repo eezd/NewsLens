@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "vite": {
+      "url": "http://localhost:15041/__mcp/sse"
+    }
+  }
+}

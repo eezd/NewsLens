@@ -1,0 +1,23 @@
+# 本地配置与认证材料
+.env
+.env.*
+!.env.example
+!/web/.env.development
+!/web/.env.production
+!/web/.env.staging
+var/
+runtime/
+
+# Python 本地环境与缓存
+backend/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# 前端沿用现有忽略规则，根目录同时保护构建产物
+web/node_modules/
+web/dist/
+*.log

@@ -1,0 +1,36 @@
+# NewsLens 开发约束
+
+## 范围与结构
+
+- 先读 `MEMORY.md`、`README.md` 及适用目录指引；`web/AGENTS.md` 继续适用于前端，不复制或替换其会话隔离/目录/类型规则。
+- 已有二期采集、三期公开日历/阅读/RSS；第四阶段 AI 配置、请求、队列与管理页已在本地实现，线上部署状态按 `MEMORY.md` 区分。公开页面和 RSS 只输出真实当前已发布结果，不种演示内容。真实上游能力、限流、付费权益或人工操作未验证时明确标记，不用 mock 假装生产验证通过。
+- 后端在 `backend/` 使用 Python 3.13、uv 锁文件；前端在 `web/` 使用现有 pnpm 锁文件，不无关升级。API 与 worker 分进程，不在 API lifespan 中调度采集。
+
+## 数据与安全边界
+
+- 六张业务表不建外键、ORM relationship、触发器、级联删除或数据库跨表视图；引用与一致性在应用层实现。保留必要主键/索引/唯一性。
+- 只允许显式专用 `newslens` 或测试 `newslens_test` PostgreSQL 库；Redis 仅 DB14、业务键前缀 `newslens:`。禁止 FLUSHDB、默认库迁移和自动重置。
+- `/docker/dev` 为共享服务。不得默认读取其凭据、修改配置、启停服务、创建业务库或执行在线迁移。启动/部署/迁移/回滚须另有明确授权；准备脚本不等于授权执行。
+- 应用启动不建表、不迁移、不启动浏览器、不连接新闻站点或 AI。在线 Alembic 需要显式环境 URL，不自动读取 `.env`。
+- `.env`、AI 主密钥、上游 Key、验证码、会话 Token/Cookie、浏览器 Profile 不进入 Git、日志或公开 API。AI Key 必须以 AES-GCM 密文存 PostgreSQL，`AI_MASTER_KEY` 丢失不得假恢复/明文回退；请求日志不记录模型全文。日志使用字段白名单与错误类型，不输出原始异常连接信息、正文或认证请求体。
+- 不信任客户端转发头，开发启动使用 `--no-proxy-headers`。认证与限流在 Redis 故障时失败关闭；后端始终验证管理员权限。
+- 新闻/模型结果是不可信数据。公开字段白名单，渲染纯文本，原文链接仅 HTTP(S) 且不含凭据。正文不能授权模型执行工具或访问本机。思考关闭须由请求协议真实表达；模型名、隐藏思维标签或 mock 不能证明真实上游已关闭。Qwen 3.5 2B 量化实时配置须通过 Chat `reasoning_effort=none` 探测并取得 `reasoning_tokens=0` 才能启用。日报分批必须覆盖固定快照全部 ID；不能截断或静默漏项。
+
+## 时间与队列
+
+- 新闻按发布时间在 Asia/Shanghai 归日，默认回补 `2026-11-01T00:00:00+08:00`；设置向后调整不删除数据。
+- 日报完整优先：来源覆盖、详情、受限内容和逐条分析未齐不发布。模型引用须属于并覆盖快照；禁止静默丢输入。08:00 是开始生成时间。
+- PostgreSQL jobs 是唯一持久队列。网络等待不占事务，短事务领取且数据/断点/进度/终态核对 owner、代次、租约。仅安全处理器有界重试，取消不自动重建，人工等待过期不自动恢复浏览器。
+- HTTP 采集的每次真实来源请求（包括跳转及安全 GET 重试）经过 Redis 原子连续窗口/间隔/冷却，故障失败关闭；不绕上游限流、验证或付费权益。按操作者明确决定，Playwright 浏览器不注册 HTTP/WebSocket 网络拦截，使用 Chromium 原生网络和缓存，不做逐资源域名检查、Redis 计额或共享 429 冷却；保留不可信详情 URL 的导航入口检查、任务租约和同页人工接管。列表覆盖和全文齐备分别判定，不用摘要、空页或登录页冒充成功。
+- 金十同一 persistent Profile/页面人工接管：Profile 0700/独占，只读由服务端限制，暂停确认后才输入，恢复先撤权再检查真实登录；断线不自动恢复。票据单次且不进 URL，桥接固定回环目标并持续核验管理员会话/任务租约。
+
+## 验证与交付
+
+- 必须执行 README 的后端 Ruff/非集成 pytest/离线 Alembic 和前端 frozen install/lint/test/build；不得改弱测试掩盖失败。
+- 集成测试仅在操作者明确提供 `NEWSLENS_TEST_DATABASE_URL` 与 `NEWSLENS_TEST_REDIS_URL` 后运行，只迁移随机测试 schema、清理自身 Redis 前缀，禁止触碰其他对象。缺配置要报告阻塞，不将单测视为集成验收。
+- 无专用连接时可以完成独立静态/单测工作，但不得宣称全阶段验收完成。API/worker 实际启动也需获准测试环境。
+- 代码托管于 `https://git.134333.xyz/eezd/NewsLens`，稳定分支 `main`、开发分支 `dev`；Git commit/push 仍须明确授权。普通 push 不触发发布或部署，保留前端既有许可证和工具链。
+- 端口以 `/docker/.env` 登记为准：API 15040、Web 15041、只读 VNC 15042、接管 VNC 15043、15044 预留；均仅回环。VNC 仅经服务端鉴权 WebSocket 暴露，禁止直接对公网开放。
+- 本机部署入口为根 `start.sh/stop.sh/status.sh`，只管理 `newslens-api.service` / `newslens-worker.service`；生产 Nginx 直接读取 `runtime/current/web/dist`，15041 留开发/预览。`--systemd` 只前台运行，不重建/不取部署锁/不调用 systemctl。配置与 Profile 不复制到构建，不因切换失败自动回退数据库。
+- 修改部署脚本执行 `python3 deploy/test_deployment.py -v`（隔离替身），渲染 unit 用 `systemd-analyze verify`；实际启停/切换/Nginx reload 仍需授权，不能把隔离通过写成线上验证通过。
+- 主代理维护根 `MEMORY.md`，记录真实检查结果、阻塞及后续入口，不在子目录复制同一份记忆。

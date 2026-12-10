@@ -1,0 +1,250 @@
+:root {
+  --el-color-primary: #003441;
+  --el-color-primary-light-3: #0f4c5c;
+  --el-color-primary-light-5: #4e7986;
+  --el-color-primary-light-7: #9ab9c2;
+  --el-color-primary-light-9: #edf3f5;
+  --el-color-success: #0d7a5f;
+  --el-color-warning: #b45309;
+  --el-color-danger: #ba1a1a;
+  --el-border-color: #c0c8cb;
+  --el-border-radius-base: 6px;
+  --el-font-family: "Lato", "PingFang SC", "Microsoft YaHei", sans-serif;
+  // 正文与控件保持可读；辅助信息在桌面、移动端均不小于 14px。
+  --font-size-small: 14px;
+  --font-size-body: 16px;
+  --font-size-heading: 18px;
+  --font-size-section: 20px;
+  --font-size-page: 28px;
+  --el-font-size-extra-small: var(--font-size-small);
+  --el-font-size-small: var(--font-size-small);
+  --el-font-size-base: var(--font-size-body);
+  --el-font-size-medium: var(--font-size-body);
+  --el-font-size-large: var(--font-size-heading);
+  --el-font-size-extra-large: var(--font-size-section);
+  --el-bg-color-page: #f9f9fa;
+  --el-text-color-primary: #191c1d;
+  --ink: #003441;
+  --muted: #40484b;
+  --line: #c0c8cb;
+  --paper: #f9f9fa;
+}
+body {
+  color: #191c1d;
+  background: var(--paper);
+  font-family: var(--el-font-family);
+  font-size: var(--font-size-body);
+  line-height: 1.65;
+}
+h1,
+h2,
+h3,
+p {
+  margin-top: 0;
+}
+h1 {
+  font-family: "Baskervville", "PingFang SC", serif;
+  font-size: var(--font-size-page);
+  line-height: 1.35;
+  margin-bottom: 8px;
+}
+h2 {
+  font-size: var(--font-size-section);
+  line-height: 1.4;
+  margin-bottom: 16px;
+}
+h3 {
+  font-size: var(--font-size-heading);
+  line-height: 1.5;
+  margin-bottom: 8px;
+}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: not-allowed;
+}
+:focus-visible {
+  outline: 2px solid #0f4c5c;
+  outline-offset: 3px;
+}
+.muted {
+  color: var(--muted);
+}
+.mono,
+time,
+code,
+pre {
+  font-family: "Spline Sans Mono", "Microsoft YaHei", monospace;
+  font-variant-numeric: tabular-nums;
+}
+.icon {
+  font-family: "Material Symbols Outlined", sans-serif;
+  font-weight: 400;
+  font-size: 20px;
+  line-height: 1;
+  display: inline-block;
+  vertical-align: middle;
+  width: 1em;
+  overflow: hidden;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.panel {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 24px;
+  min-width: 0;
+}
+.page-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 16px;
+  margin-bottom: 32px;
+}
+.page-heading p {
+  color: var(--muted);
+  margin-bottom: 0;
+}
+.toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: #edeef0;
+  font-size: var(--font-size-small);
+  white-space: nowrap;
+}
+.badge.success {
+  background: #d1fae5;
+  color: #065f46;
+}
+.badge.warning {
+  background: #fef3c7;
+  color: #78350f;
+}
+.badge.error {
+  background: #ffdad6;
+  color: #93000a;
+}
+.notice {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #f3f4f5;
+}
+.notice.warning {
+  background: #fef3c7;
+  border-color: #d4b37a;
+  color: #78350f;
+}
+.notice.error {
+  background: #ffdad6;
+  border-color: #e6aaa5;
+  color: #93000a;
+}
+.empty-state {
+  text-align: center;
+  padding: 48px 20px;
+  color: var(--muted);
+}
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+.filters .el-input,
+.filters .el-select {
+  width: 180px;
+  max-width: 100%;
+}
+.pagination {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin: 24px 0;
+}
+.table-scroll {
+  overflow-x: auto;
+  max-width: 100%;
+}
+.el-card {
+  --el-card-border-color: var(--line);
+  border-radius: 8px;
+}
+.el-button {
+  height: auto;
+  min-height: 40px;
+  padding: 8px 16px;
+  font-weight: 600;
+}
+.el-button + .el-button {
+  margin-left: 0;
+}
+.el-dialog {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  max-width: calc(100vw - 24px);
+  padding: 24px;
+}
+.el-dialog__title {
+  font-weight: 700;
+}
+.el-input__wrapper {
+  min-height: 34px;
+  padding: 3px 12px;
+}
+.el-form-item__label {
+  font-weight: 600;
+  color: #191c1d;
+}
+.el-table {
+  --el-table-header-bg-color: #f3f4f5;
+  --el-table-border-color: #dce1e3;
+  --el-table-header-text-color: #40484b;
+}
+.el-table th.el-table__cell {
+  font-size: var(--font-size-small);
+}
+@media (max-width: 767px) {
+  .filters .el-input,
+  .filters .el-select {
+    width: calc(50% - 6px);
+  }
+  .panel {
+    padding: 16px;
+  }
+  .page-heading {
+    margin-bottom: 24px;
+  }
+  .el-dialog {
+    margin-top: 5vh;
+    padding: 16px;
+  }
+}

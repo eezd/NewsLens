@@ -1,0 +1,435 @@
+import { flushPromises, mount } from "@vue/test-utils"
+import ElementPlus, { ElMessage, ElMessageBox, ElSelect } from "element-plus"
+import { setActivePinia } from "pinia"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import App from "@/App.vue"
+import { pinia } from "@/pinia"
+import { useUserStore } from "@/pinia/stores/user"
+import { installPlugins } from "@/plugins"
+import { router } from "@/router"
+import { deferred } from "../helpers/deferred"
+
+const fixture = vi.hoisted(() => ({
+  requests: [] as { url: string, method: string, data: unknown, params: Record<string, unknown>, query: string }[],
+  conflict: false,
+  canGenerate: false,
+  total: 1,
+  browserCheck: undefined as string | undefined,
+  wait: undefined as undefined | (() => Promise<void>)
+}))
+vi.mock("@/router/config", async () => {
+  const { createMemoryHistory } = await import("vue-router")
+  return { DASHBOARD_PATH: "/dashboard", routerConfig: { history: createMemoryHistory(), dynamic: true } }
+})
+const skill = { revision: 2, content: "<script>not executed</script>\n# 规则正文", hash: "a".repeat(64), created_at: "2026-11-01T00:00:00Z", created_by: "test-admin", change_note: "修改规则", rollback_from: null, deleted_at: null, origin: "custom" }
+const job = { id: "job-1", kind: "analyze_news", source: "cls", status: "failed", priority: 20, attempts: 1, enqueued_at: "2026-11-01T00:00:00Z", completed_at: null, progress: {}, last_error: "UpstreamError", news_id: "news-1", report_date: null, actions: { cancel: false, retry: true, open_browser: false }, display_progress: { completed: 2, total: null, percent: null, stage: "等待上游" } }
+const analysis = { id: "analysis-1", source: "cls", source_url: "javascript:alert(1)", published_at: "2026-11-01T00:00:00Z", generated_at: "2026-11-01T01:00:00Z", result: { title: "真实夹具标题", summary: "事实摘要", key_points: ["事实"], impact: ["影响"], uncertainties: ["不确定"], tags: [], importance: null, category: null } }
+const news = { id: "news-1", title: "正文完整新闻", source: "cls", canonical_url: "https://www.cls.cn/detail/1", published_at: "2026-11-01T00:00:00Z", fetched_at: "2026-11-01T00:01:00Z", content_status: "ready", revision: 1, body_length: 210, analysis_status: "failed", analysis_id: null, summary: null, category: null, importance: null, latest_job: job }
+const coverage = () => ({ complete: true, analyses: 2, articles: 2, enabled_sources: ["cls"], scanned_sources: ["cls"], pending_details: 0, restricted_articles: 0, missing_analyses: 0, due: true, blockers: fixture.canGenerate ? [] : ["请先测试并启用日报 AI 配置"], can_generate: fixture.canGenerate })
+const config = { protocol: "openai_chat", base_url: "https://example.invalid/v1", model_id: "qwen3.5-2b", reasoning_effort: "off" }
+const aiState = { configured: true, enabled: false, verified: true, has_key: true, config, skill: { revision: 2, hash: "a".repeat(64) } }
+vi.mock("axios", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("axios")>()
+  actual.default.defaults.adapter = async (c) => {
+    fixture.requests.push({ url: c.url ?? "", method: c.method ?? "get", data: c.data, params: c.params ?? {}, query: actual.default.getUri(c) })
+    let data: unknown
+    const url = c.url ?? ""
+    if (url === "users/me") {
+      data = { username: "admin", roles: ["admin"], permissions: [] }
+    } else if (url === "admin/status") {
+      data = { database: true, redis: true, checked_at: "2026-12-10T00:00:00Z", ai: { available: true, master_key_ready: true, realtime: aiState, daily: aiState }, worker: { online: true, last_heartbeat_at: null } }
+    } else if (url === "admin/sources") {
+      data = ["wallstreetcn", "cls", "jin10"].map(source => ({ source, enabled: true, adapter_ready: true, backfill_start_at: "2026-11-01T00:00:00+08:00", login_state: "authenticated", last_success_at: null, status_message: "", counts: { articles: 3, ready: 3, pending: 0, restricted: 0 } }))
+    } else if (/^admin\/sources\/\w+\/rate-limit$/.test(url)) {
+      await fixture.wait?.()
+      if (fixture.conflict && c.method === "put") throw new actual.AxiosError("保存失败", "ERR_BAD_RESPONSE", c, undefined, { data: { code: 503, data: null, message: "数据库不可用" }, status: 503, statusText: "Unavailable", headers: {}, config: c })
+      data = c.method === "put" ? JSON.parse(c.data) : { requests_per_minute: 30, min_interval_ms: 1000 }
+    } else if (url === "admin/browser/jin10") {
+      data = fixture.browserCheck === undefined ? null : { session_id: "browser-fixture", mode: "waiting_human", login_check: fixture.browserCheck }
+    } else if (url === "admin/news") {
+      const total = fixture.total
+      await fixture.wait?.()
+      data = { items: [news, { ...news, id: "news-2", title: "正文受限新闻", content_status: "restricted", analysis_status: "missing_content" }], total, page: c.params.page, page_size: 20 }
+    } else if (url === "admin/news/news-1") {
+      data = { ...news, body_text: "<img src=x onerror=alert(1)>", analysis: { ...analysis, model_id: "test-model", reasoning_effort: "off", skill_hash: "s", config_hash: "c" } }
+    } else if (url === "admin/ai/analyses") {
+      data = { job_ids: ["new-job"] }
+    } else if (url === "admin/jobs") {
+      data = { items: [job], total: 41, page: c.params?.page ?? 1, page_size: 20, counts: { queued: 24, running: 3, waiting_human: 2, succeeded: 10, failed: 2, cancelled: 0 } }
+    } else if (url === "admin/ai/jobs/job-1/retry") {
+      data = { job_id: "retry-job" }
+    } else if (url === "admin/reports") {
+      data = { items: [{ report_date: "2026-11-01", state: "incomplete", coverage: coverage(), blockers: coverage().blockers, can_generate: fixture.canGenerate, latest_job: null, published_report: null }], total: 1, page: 1, page_size: 15 }
+    } else if (/admin\/ai\/reports\/.+\/coverage/.test(url)) {
+      data = coverage()
+    } else if (/admin\/ai\/reports\/.+/.test(url)) {
+      data = { job_id: "report-job" }
+    } else if (url === "admin/ai/settings") {
+      data = { realtime: aiState, daily: aiState }
+    } else if (url.endsWith("/models")) {
+      data = [{ id: "qwen3.5-2b" }]
+    } else if (url.startsWith("admin/ai/settings/")) {
+      data = aiState
+    } else if (url.startsWith("admin/skills/")) {
+      if (c.method === "post") {
+        if (fixture.conflict) throw new actual.AxiosError("版本冲突", "ERR_BAD_REQUEST", c, undefined, { data: { code: 409, data: null, message: "版本冲突" }, status: 409, statusText: "Conflict", headers: {}, config: c })
+        const body: { content?: string, change_note: string } = JSON.parse(c.data)
+        data = { ...skill, revision: 3, content: body.content ?? skill.content, change_note: body.change_note }
+      } else if (c.method === "delete") {
+        data = null
+      } else if (url.endsWith("/diff")) {
+        data = { from_revision: 0, to_revision: 2, diff: "--- v0\n+++ v2\n+<script>pure text</script>" }
+      } else if (url.endsWith("/versions")) {
+        data = { items: [{ ...skill, is_current: true }, { ...skill, revision: 1, is_current: false }, { ...skill, revision: 0, origin: "builtin", is_current: false }], total: 12, page: c.params.page, page_size: 10 }
+      } else {
+        data = skill
+      }
+    } else if (url === "public/calendar") {
+      data = { timezone: "Asia/Shanghai", month: c.params.month, days: [] }
+    } else if (url === "public/analyses") {
+      data = { items: [analysis], total: 21, page: c.params.page, page_size: 20 }
+    } else if (url === "public/analyses/analysis-1") {
+      data = analysis
+    } else if (url.startsWith("public/reports/")) {
+      data = { id: "report-1", report_date: url.split("/").at(-1), revision: 1, published_at: "2026-11-02T00:00:00Z", result: { title: "日报夹具", overview: "完整概览", sections: [], risks: [] } }
+    } else if (url === "auth/logout") {
+      data = null
+    } else {
+      throw new Error(`未匹配测试请求 ${c.method} ${url}`)
+    }
+    return { data: { code: 0, data, message: "成功" }, status: 200, statusText: "OK", headers: {}, config: c }
+  }
+  return actual
+})
+let wrapper: ReturnType<typeof mount> | undefined
+async function render(path: string, authenticated = true) {
+  if (authenticated) useUserStore().setToken("isolated-test-token")
+  await router.replace(path)
+  wrapper = mount(App, { global: { plugins: [pinia, router, ElementPlus, installPlugins] } })
+  await flushPromises()
+  return wrapper
+}
+async function click(text: string) {
+  const button = wrapper?.findAll("button").find(item => item.text() === text && item.attributes("disabled") === undefined)
+  expect(button, `存在可点击按钮：${text}`).toBeDefined()
+  await button?.trigger("click")
+  await flushPromises()
+}
+beforeEach(async () => {
+  setActivePinia(pinia)
+  useUserStore().resetToken()
+  fixture.requests.length = 0
+  fixture.conflict = false
+  fixture.canGenerate = false
+  fixture.total = 41
+  fixture.browserCheck = undefined
+  fixture.wait = undefined
+  await router.replace("/login")
+})
+afterEach(() => {
+  wrapper?.unmount()
+  wrapper = undefined
+  ElMessage.closeAll()
+  ElMessageBox.close()
+  vi.restoreAllMocks()
+})
+
+describe("stitch 页面真实契约与安全边界", () => {
+  it("rSS 匿名开放且只指向两个真实同源 Feed", async () => {
+    const view = await render("/rss", false)
+    expect(view.findAll("a[href='/api/v1/rss/analyses.xml']")).toHaveLength(1)
+    expect(view.findAll("a[href='/api/v1/rss/daily.xml']")).toHaveLength(1)
+    expect(fixture.requests).toHaveLength(0)
+  })
+  it("公开来源选项仅保留三来源，旧来源链接不再发送已移除筛选", async () => {
+    const view = await render("/?date=2026-11-01&source=coindesk", false)
+    const buttons = view.findAll(".sources button")
+    expect(buttons).toHaveLength(4)
+    for (const label of ["全部来源", "华尔街见闻", "财联社", "金十头条"]) {
+      expect(buttons.some(button => button.text().includes(label))).toBe(true)
+    }
+    expect(view.text()).not.toContain("CoinDesk")
+    const request = fixture.requests.find(row => row.url === "public/analyses")!
+    expect(new URL(request.query, "http://test").searchParams.has("source")).toBe(false)
+  })
+  it("来源筛选保留日期、重置页码并发出真实 source 参数", async () => {
+    await render("/?date=2026-11-01&page=2", false)
+    await click("财联社")
+    expect(router.currentRoute.value.query).toEqual({ date: "2026-11-01", source: "cls" })
+    expect(fixture.requests.filter(item => item.url === "public/analyses").at(-1)?.params).toMatchObject({ date: "2026-11-01", page: 1, source: "cls" })
+  })
+  it("分析弹窗共用完整纯文本正文，旧数据不虚构评分并拒绝脚本链接", async () => {
+    const view = await render("/?date=2026-11-01", false)
+    await click("阅读分析 →")
+    expect(view.text()).toContain("未评定")
+    expect(view.text()).toContain("未分类")
+    expect(view.text()).toContain("不确定")
+    expect(view.find("a[href^='javascript:']").exists()).toBe(false)
+    expect(view.find("a[href='/analysis/analysis-1']").exists()).toBe(true)
+  })
+  it("日报入口默认北京时间昨天，无管理员身份请求", async () => {
+    await render("/daily", false)
+    const yesterday = new Date(Date.now() + 8 * 3600000 - 86400000).toISOString().slice(0, 10)
+    expect(fixture.requests.map(row => row.url)).toEqual([`public/reports/${yesterday}`])
+  })
+  it("管理六路由共用外壳，SKILL 深链保留用途", async () => {
+    const view = await render("/admin/skills?purpose=daily")
+    for (const name of ["sources", "ai", "news", "reports", "jobs", "skills"]) expect(view.find(`a[href='/admin/${name}']`).exists()).toBe(true)
+    expect(fixture.requests.some(row => row.url === "admin/skills/daily")).toBe(true)
+  })
+  it("金十手动会话提示已登录仍等待确认，打开弹窗不自动创建任务", async () => {
+    const view = await render("/admin/sources")
+    await click("打开金十浏览器")
+    const dialog = view.get(".el-dialog")
+    expect(dialog.text()).toContain("已登录时仍保留同一浏览器")
+    expect(dialog.text()).toContain("手动登录会话最多等待 15 分钟")
+    expect(dialog.text()).toContain("验证成功即结束本次登录任务并关闭会话")
+    expect(dialog.text()).toContain("关闭弹窗或断线不会结束任务")
+    expect(dialog.findAll("button").find(button => button.text() === "连接只读画面")?.attributes("disabled")).toBeDefined()
+    expect(fixture.requests.some(row => row.method === "post")).toBe(false)
+  })
+  it.each([
+    ["checking", "正在向官网校验登录"],
+    ["authenticated", "官网已确认登录"],
+    ["not_authenticated", "官网明确返回未登录"],
+    ["sdk_unavailable", "当前页面缺少登录 SDK，无法校验"],
+    ["request_failed", "不能据此认定未登录"],
+    ["timeout", "登录校验超过30秒，登录状态未知"],
+    ["page_unavailable", "当前页面无法执行登录校验，登录状态未知"]
+  ])("金十登录校验状态 %s 明确展示且不自动重试或启动任务", async (state, message) => {
+    fixture.browserCheck = state
+    const view = await render("/admin/sources")
+    await click("打开金十浏览器")
+    const dialog = view.get(".el-dialog")
+    expect(dialog.get("[role='status']").text()).toContain(message)
+    expect(dialog.text()).toContain("校验异常不会认定你未登录")
+    expect(fixture.requests.some(row => row.method === "post")).toBe(false)
+  })
+  it.each([120, 6001, 600000])("来源限流保存每分钟 %i 次，不改来源断点或自动创建任务", async (count) => {
+    const view = await render("/admin/sources")
+    await click("请求限流 · 金十头条")
+    const dialog = view.find(".el-dialog")
+    const inputs = dialog.findAll("input")
+    expect(inputs.map(input => input.element.value)).toEqual(["30", "1000"])
+    expect(inputs[0]!.attributes("max")).toBe("600000")
+    expect(view.text()).toContain("连续 60 秒窗口，1–600000")
+    expect(dialog.text()).toContain("此设置仅用于 HTTP 采集请求、跳转和安全重试")
+    expect(dialog.text()).toContain("浏览器原生加载页面及资源，不受此处限流")
+    expect(dialog.text()).not.toContain("HTML、JS、CSS、接口、跳转和安全重试共用")
+    await inputs[0]!.setValue(String(count))
+    await inputs[0]!.trigger("blur")
+    await inputs[1]!.setValue("0")
+    await inputs[1]!.trigger("blur")
+    await dialog.get("form").trigger("submit")
+    await flushPromises()
+    const saves = fixture.requests.filter(row => row.method === "put")
+    expect(saves).toHaveLength(1)
+    expect(saves[0]?.url).toBe("admin/sources/jin10/rate-limit")
+    expect(JSON.parse(String(saves[0]?.data))).toEqual({ requests_per_minute: count, min_interval_ms: 0 })
+    expect(view.text()).toContain("请求限流已保存，仅影响该来源")
+    expect(fixture.requests.some(row => row.method === "patch" || row.url.endsWith("/crawl"))).toBe(false)
+  })
+  it("来源限流保存失败不显示成功，清空输入不可保存", async () => {
+    const view = await render("/admin/sources")
+    await click("请求限流 · 财联社")
+    fixture.conflict = true
+    await view.get(".el-dialog form").trigger("submit")
+    await flushPromises()
+    expect(view.text()).toContain("保存失败，未确认生效")
+    expect(view.text()).not.toContain("请求限流已保存")
+    await view.get(".el-dialog input").setValue("")
+    await view.get(".el-dialog input").trigger("blur")
+    expect(view.findAll(".el-dialog button").find(button => button.text() === "保存请求限流")?.attributes("disabled")).toBeDefined()
+  })
+  it("aI 未保存修改禁止测试/启用，Key 仅短暂输入并加密提交不持久化", async () => {
+    const view = await render("/admin/ai")
+    const first = view.findAll("form")[0]!
+    await first.get("input[type='password']").setValue("secret-test-key")
+    expect(first.findAll("button").find(b => b.text().includes("连接与强度测试"))?.attributes("disabled")).toBeDefined()
+    await click("加密保存")
+    const save = fixture.requests.find(row => row.method === "put")
+    expect(JSON.parse(String(save?.data))).toMatchObject({ api_key: "secret-test-key", reasoning_effort: "off", model_id: "qwen3.5-2b" })
+    expect(first.get<HTMLInputElement>("input[type='password']").element.value).toBe("")
+    expect(JSON.stringify(localStorage)).not.toContain("secret-test-key")
+    expect(JSON.stringify(sessionStorage)).not.toContain("secret-test-key")
+  })
+  it("新闻分页和关键词传给服务端，缺正文不可选，筛选后清空选择", async () => {
+    const view = await render("/admin/news")
+    expect(view.get<HTMLInputElement>("[aria-label='选择 正文受限新闻'] input").element.disabled).toBe(true)
+    await view.get("[aria-label='选择 正文完整新闻'] input").setValue(true)
+    await click("下一页")
+    expect(view.text()).toContain("当前页已选 0")
+    expect(fixture.requests.filter(row => row.url === "admin/news").at(-1)?.params.page).toBe(2)
+    await view.get("input[aria-label='搜索新闻']").setValue("宏观")
+    await view.get("form").trigger("submit")
+    await flushPromises()
+    expect(fixture.requests.filter(row => row.url === "admin/news").at(-1)?.params).toMatchObject({ q: "宏观", page: 1 })
+  })
+  it("原文详情纯文本且展示分析配置追溯", async () => {
+    const view = await render("/admin/news")
+    await click("正文完整新闻")
+    expect(view.text()).toContain("<img src=x onerror=alert(1)>")
+    expect(view.find(".el-dialog img").exists()).toBe(false)
+    expect(view.text()).toContain("test-model")
+    expect(view.text()).not.toContain("raw_payload")
+  })
+  it("新闻旧分页响应不能覆盖最新检索", async () => {
+    const view = await render("/admin/news")
+    const gate = deferred<void>()
+    fixture.wait = () => gate.promise
+    fixture.total = 99
+    await click("下一页")
+    fixture.wait = undefined
+    fixture.total = 3
+    await view.get("form").trigger("submit")
+    await flushPromises()
+    gate.resolve()
+    await flushPromises()
+    expect(view.text()).toContain("共 3 条原文")
+    expect(view.text()).not.toContain("共 99 条原文")
+  })
+  it.each([
+    ["/admin/reports", "admin/reports", 15],
+    ["/admin/news", "admin/news", 20],
+    ["/admin/jobs", "admin/jobs", 20]
+  ])("%s 首次打开只发送分页参数，不发送空日期或空枚举", async (path, endpoint, pageSize) => {
+    await render(String(path))
+    const calls = fixture.requests.filter(row => row.url === endpoint)
+    expect(calls).toHaveLength(1)
+    const query = new URL(calls[0]!.query, "http://test").searchParams
+    expect(Object.fromEntries(query)).toEqual({ page: "1", page_size: String(pageSize) })
+  })
+  it("日报日期筛选支持单侧日期、完整范围和清空，不发送空日期", async () => {
+    const view = await render("/admin/reports")
+    const query = () => Object.fromEntries(new URL(fixture.requests.filter(row => row.url === "admin/reports").at(-1)!.query, "http://test").searchParams)
+    await view.get("input[aria-label='日报记录开始日期']").setValue("2026-11-01")
+    await flushPromises()
+    expect(query()).toEqual({ date_from: "2026-11-01", page: "1", page_size: "15" })
+    await view.get("input[aria-label='日报记录结束日期']").setValue("2026-11-30")
+    await flushPromises()
+    expect(query()).toEqual({ date_from: "2026-11-01", date_to: "2026-11-30", page: "1", page_size: "15" })
+    await view.get("input[aria-label='日报记录开始日期']").setValue("")
+    await flushPromises()
+    expect(query()).toEqual({ date_to: "2026-11-30", page: "1", page_size: "15" })
+    await view.get("input[aria-label='日报记录结束日期']").setValue("")
+    await flushPromises()
+    expect(query()).toEqual({ page: "1", page_size: "15" })
+  })
+  it("新闻有效枚举和日期正常发送，清空筛选后恢复无筛选请求", async () => {
+    const view = await render("/admin/news")
+    const query = () => Object.fromEntries(new URL(fixture.requests.filter(row => row.url === "admin/news").at(-1)!.query, "http://test").searchParams)
+    const selects = view.findAllComponents(ElSelect)
+    for (const [index, value] of [[0, "cls"], [1, "failed"], [2, "unclassified"]] as const) {
+      selects[index]!.vm.$emit("update:modelValue", value)
+      await flushPromises()
+    }
+    await view.get("input[aria-label='新闻开始日期']").setValue("2026-11-01")
+    await flushPromises()
+    expect(query()).toEqual({ source: "cls", analysis_status: "failed", category: "unclassified", date_from: "2026-11-01", page: "1", page_size: "20" })
+    for (const select of selects) {
+      select.vm.$emit("update:modelValue", "")
+      await flushPromises()
+    }
+    await view.get("input[aria-label='新闻开始日期']").setValue("")
+    await flushPromises()
+    expect(query()).toEqual({ page: "1", page_size: "20" })
+  })
+  it("队列选择和清空类型、来源、状态时只发送有效筛选", async () => {
+    const view = await render("/admin/jobs")
+    const query = () => Object.fromEntries(new URL(fixture.requests.filter(row => row.url === "admin/jobs").at(-1)!.query, "http://test").searchParams)
+    const selects = view.findAllComponents(ElSelect)
+    selects[0]!.vm.$emit("update:modelValue", "analyze_news")
+    selects[1]!.vm.$emit("update:modelValue", "cls")
+    await flushPromises()
+    await view.get(".status-tabs button:last-child").trigger("click")
+    await flushPromises()
+    expect(query()).toEqual({ kind: "analyze_news", source: "cls", status: "cancelled", page: "1", page_size: "20" })
+    for (const select of selects) {
+      select.vm.$emit("update:modelValue", "")
+      await flushPromises()
+    }
+    await view.get(".status-tabs button:first-child").trigger("click")
+    await flushPromises()
+    expect(query()).toEqual({ page: "1", page_size: "20" })
+  })
+  it("日报门控以服务端 can_generate 为准，配置未启用时禁发任务", async () => {
+    const view = await render("/admin/reports")
+    await click("检查来源与分析覆盖")
+    expect(view.text()).toContain("请先测试并启用日报 AI 配置")
+    expect(view.findAll("button").find(b => b.text() === "提交正式日报任务")?.attributes("disabled")).toBeDefined()
+    fixture.canGenerate = true
+    await click("检查来源与分析覆盖")
+    await click("提交正式日报任务")
+    expect(fixture.requests.some(row => row.method === "post" && row.url.startsWith("admin/ai/reports/"))).toBe(true)
+  })
+  it("队列显示后端全量 counts，不用当前页造统计或无总量百分比", async () => {
+    const view = await render("/admin/jobs")
+    expect(view.text()).toContain("24")
+    expect(view.find(".el-progress").exists()).toBe(false)
+    expect(view.text()).toContain("等待上游")
+    await click("显式重试")
+    expect(fixture.requests.some(row => row.url === "admin/ai/jobs/job-1/retry")).toBe(true)
+    expect(view.findAll("button").some(b => b.text() === "取消")).toBe(false)
+  })
+  it("sKILL 正文不执行 HTML，保存带 expected_revision 和说明", async () => {
+    const view = await render("/admin/skills")
+    expect(view.text()).toContain("<script>not executed</script>")
+    expect(view.find(".skill-content script").exists()).toBe(false)
+    await click("编辑 SKILL")
+    await view.get("textarea").setValue("# 新规则")
+    await view.get("input[aria-label='提交说明']").setValue("修复规则")
+    await click("保存并生效")
+    const saved = fixture.requests.find(row => row.method === "post")
+    expect(JSON.parse(String(saved?.data))).toEqual({ content: "# 新规则", change_note: "修复规则", expected_revision: 2 })
+    expect(view.text()).toContain("当前 revision 3")
+  })
+  it("sKILL 409 保留本地文本，读取最新仅用于对比", async () => {
+    const view = await render("/admin/skills")
+    await click("编辑 SKILL")
+    await view.get("textarea").setValue("我的未提交正文")
+    await view.get("input[aria-label='提交说明']").setValue("并发测试")
+    fixture.conflict = true
+    await click("保存并生效")
+    expect(view.text()).toContain("本地未提交正文已保留")
+    await click("读取最新版本供对比（保留本地编辑）")
+    expect(view.get<HTMLTextAreaElement>("textarea").element.value).toBe("我的未提交正文")
+  })
+  it("sKILL 版本差异按纯文本显示，回滚创建新版本", async () => {
+    const view = await render("/admin/skills")
+    await view.get("input[aria-label='对比起始版本']").setValue(0)
+    await click("查看差异")
+    expect(view.text()).toContain("+<script>pure text</script>")
+    expect(view.find("pre script").exists()).toBe(false)
+    // Element Plus 的弹窗默认留在原组件，关闭后再回滚。
+    await view.get(".el-dialog__headerbtn").trigger("click")
+    await click("回滚")
+    await view.get("input[aria-label='回滚说明']").setValue("还原到旧规则")
+    await click("确认回滚并生效")
+    const call = fixture.requests.find(row => row.url.endsWith("/rollback"))
+    expect(JSON.parse(String(call?.data))).toEqual({ target_revision: 1, change_note: "还原到旧规则", expected_revision: 2 })
+  })
+  it("sKILL 当前和内置不可删除，历史删除先确认且分页服务端化", async () => {
+    const view = await render("/admin/skills")
+    const buttons = view.findAll("button").filter(b => b.text() === "删除")
+    expect(buttons[0]?.attributes("disabled")).toBeDefined()
+    expect(buttons[2]?.attributes("disabled")).toBeDefined()
+    await buttons[1]?.trigger("click")
+    await flushPromises()
+    const confirmation = Array.from(document.querySelectorAll(".el-message-box button")).find(button => button.textContent?.trim() === "逻辑删除")
+    expect(confirmation).toBeDefined()
+    confirmation?.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    await flushPromises()
+    expect(fixture.requests.some(row => row.method === "delete" && row.url.endsWith("/versions/1"))).toBe(true)
+    await click("下一页")
+    expect(fixture.requests.filter(row => row.url.endsWith("/versions")).at(-1)?.params.page).toBe(2)
+  })
+  it("sKILL 脏编辑离开可拒绝，换用途不会静默丢失正文", async () => {
+    const view = await render("/admin/skills")
+    await click("编辑 SKILL")
+    await view.get("textarea").setValue("保留正文")
+    vi.spyOn(ElMessageBox, "confirm").mockRejectedValue("cancel")
+    await router.push("/admin/skills?purpose=daily")
+    expect(router.currentRoute.value.query.purpose).toBeUndefined()
+    expect(view.get<HTMLTextAreaElement>("textarea").element.value).toBe("保留正文")
+  })
+})
