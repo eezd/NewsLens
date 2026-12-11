@@ -302,7 +302,12 @@ async def test_queued_analysis_uses_its_snapshot_schema_not_current_skill(
         published_at=utcnow(),
     )
     session = SimpleNamespace(
-        get=AsyncMock(return_value=article), scalar=AsyncMock(return_value=None)
+        get=AsyncMock(
+            side_effect=lambda model, _key: (
+                article if model is NewsArticle else SimpleNamespace(value={"weight": 8})
+            )
+        ),
+        scalar=AsyncMock(return_value=None),
     )
 
     @asynccontextmanager
@@ -340,6 +345,8 @@ async def test_queued_analysis_uses_its_snapshot_schema_not_current_skill(
     with pytest.raises(PublishReached):
         await service.analyze(None, payload)
     system = complete.call_args.args[0]
+    assert json.loads(complete.call_args.args[1])["source_weight"] == 8
+    assert "不代表事实可信度" in system
     assert system.startswith("旧任务完整规则")
     assert ("importance" in system) == bool(schema_version)
     if schema_version:

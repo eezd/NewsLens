@@ -13,6 +13,7 @@ export interface Status {
 }
 export interface SourceState {
   source: string
+  weight: number
   enabled: boolean
   adapter_ready: boolean
   backfill_start_at: string
@@ -27,6 +28,7 @@ export interface RateLimitSettings {
 }
 export const getRateLimitApi = (source: string) => request<ApiResponseData<RateLimitSettings>>({ url: `admin/sources/${source}/rate-limit` })
 export const saveRateLimitApi = (source: string, data: RateLimitSettings) => request<ApiResponseData<RateLimitSettings>>({ url: `admin/sources/${source}/rate-limit`, method: "put", data })
+export const saveSourceWeightApi = (source: string, data: { weight: number }) => request<ApiResponseData<{ weight: number }>>({ url: `admin/sources/${source}/weight`, method: "put", data })
 export const getStatusApi = () => request<ApiResponseData<Status>>({ url: "admin/status" })
 export const getSourcesApi = () => request<ApiResponseData<SourceState[]>>({ url: "admin/sources" })
 export const patchSourceApi = (source: string, data: { enabled?: boolean, backfill_start_at?: string }) => request<ApiResponseData<SourceState>>({ url: `admin/sources/${source}`, method: "patch", data })

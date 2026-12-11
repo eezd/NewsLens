@@ -4,6 +4,7 @@ import logging
 import signal
 import uuid
 
+from app.ai.concurrency import load_analysis_concurrency
 from app.ai.config import AIError
 from app.ai.service import AIService
 from app.core.config import Settings
@@ -79,7 +80,7 @@ async def run(*, once: bool = False) -> None:
             nonlocal last_ai_tick
             while not stop.is_set():
                 await resources.redis.ping()
-                if lane != "login" and loop.time() - last_ai_tick >= 15:
+                if once and loop.time() - last_ai_tick >= 15:
                     await ai.tick()
                     last_ai_tick = loop.time()
                 lease = await queue.claim(owner + ":" + lane, lane=lane)
@@ -98,11 +99,53 @@ async def run(*, once: bool = False) -> None:
                 except TimeoutError:
                     pass
 
+        async def analysis_loop():
+            nonlocal last_ai_tick
+            tasks = set()
+            try:
+                while not stop.is_set():
+                    for task in list(tasks):
+                        if task.done():
+                            tasks.remove(task)
+                            task.result()  # 执行基础设施失败须传递到 worker 统一清理。
+                    await resources.redis.ping()
+                    if loop.time() - last_ai_tick >= 15:
+                        await ai.tick()
+                        last_ai_tick = loop.time()
+                    async with resources.sessions() as session:
+                        limit = (await load_analysis_concurrency(session)).max_concurrency
+                    # 降低上限不取消在途任务；完成释放后才继续领取。
+                    while len(tasks) < limit and not stop.is_set():
+                        lease = await queue.claim(owner + ":analysis", lane="analysis")
+                        if lease is None:
+                            break
+                        tasks.add(asyncio.create_task(execute(queue, lease)))
+                    if tasks:
+                        await asyncio.wait(tasks, timeout=1, return_when=asyncio.FIRST_COMPLETED)
+                    else:
+                        try:
+                            await asyncio.wait_for(stop.wait(), timeout=1)
+                        except TimeoutError:
+                            pass
+            finally:
+                # 清理已因本通道故障开始时，外层退出仍可能取消本通道；不能再传递给子任务。
+                for task in tasks:
+                    task.cancel()
+                cleanup = asyncio.gather(*tasks, return_exceptions=True)
+                while not cleanup.done():
+                    try:
+                        await asyncio.shield(cleanup)
+                    except asyncio.CancelledError:
+                        # 保留原始故障/取消，退出 finally 前必须等资源清理完毕。
+                        continue
+
         pulse = asyncio.create_task(worker_pulse())
         lanes = [
             asyncio.create_task(lane_loop(lane))
             for lane in (["all"] if once else ["general", "login"])
         ]
+        if not once:
+            lanes.append(asyncio.create_task(analysis_loop()))
         stopped = asyncio.create_task(stop.wait())
         try:
             done, _ = await asyncio.wait(

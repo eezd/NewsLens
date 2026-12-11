@@ -11,6 +11,7 @@ from sqlalchemy.dialects.postgresql import insert
 from app.ai.config import CredentialStore
 from app.ai.skill_store import SkillStore
 from app.ai.skills import Category
+from app.ai.source_weights import SourceWeight, save_source_weight
 from app.api.errors import ApiError, success
 from app.api.schemas import BackfillSettings, JobStatus, LoginRequest, Source
 from app.core.time import day_window, utcnow
@@ -166,6 +167,19 @@ async def save_source(source: Source, body: SourceSettings, _admin: Admin, sessi
         await update_source(session, row, body)
         result = await source_dto(session, row)
     return success(result)
+
+
+@router.put("/admin/sources/{source}/weight")
+async def update_source_weight(
+    source: Source, body: SourceWeight, _admin: Admin, session: Database
+):
+    async with session.begin():
+        # 与日报发布时的来源锁串行；不检查采集空闲，也不修改来源采集状态。
+        row = await session.get(SourceState, source, with_for_update=True)
+        if row is None:
+            raise ApiError(404, "来源不存在")
+        value = await save_source_weight(session, source, body)
+    return success(value)
 
 
 @router.get("/admin/sources/{source}/rate-limit")

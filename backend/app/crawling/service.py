@@ -11,7 +11,7 @@ from app.core.time import utcnow
 from app.crawling.adapters import ADAPTERS, Article, Jin10Adapter
 from app.crawling.browser import BrowserRuntime
 from app.crawling.coverage import completed_ranges, merge_ranges
-from app.crawling.jin10 import Jin10ApiClient
+from app.crawling.jin10 import ADAPTER_VERSION, Jin10ApiClient
 from app.crawling.jin10_auth import Jin10CredentialStore
 from app.crawling.store import CrawlStore
 from app.crawling.transport import CrawlError, HttpTransport, SourceLimiter
@@ -215,13 +215,10 @@ class CrawlService:
         if lease.kind == "crawl_backfill" and datetime.fromisoformat(payload["start_at"]) != start:
             raise CrawlError("SETTINGS_CHANGED")
         checkpoint = dict(getattr(state, store.column))
+        if source == "jin10" and checkpoint.get("adapter_version") != ADAPTER_VERSION:
+            # 栏目已切换为热点头条；其他栏目页码、高水位和覆盖证明不能复用。
+            checkpoint = {}
         proven = completed_ranges(checkpoint)
-        if (
-            source == "jin10"
-            and not checkpoint.get("complete")
-            and checkpoint.get("adapter_version") != "jin10_api_v1"
-        ):
-            checkpoint = {"high_water": checkpoint.get("high_water")}
         if checkpoint.get("error") in ("HISTORY_UNSUPPORTED", "HISTORY_GAP"):
             checkpoint = {"high_water": checkpoint.get("high_water")}
         if checkpoint.get("complete"):
@@ -315,7 +312,7 @@ class CrawlService:
                         "error": error,
                     }
                     if source == "jin10":
-                        checkpoint["adapter_version"] = "jin10_api_v1"
+                        checkpoint["adapter_version"] = ADAPTER_VERSION
                     if batch < 2 or covered or error:
                         await store.save(articles, checkpoint, start)
                     # 最后一页与后继仍原子保存，但先退出浏览器上下文。

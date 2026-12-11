@@ -80,7 +80,8 @@ async def test_two_pages_pins_filter_deduplicate_and_end():
     assert second.articles[0].source_item_id == "21"
     assert second.articles[0].published_at == datetime(2026, 12, 10, 4, tzinfo=UTC)
     for call in client.http.json.call_args_list:
-        assert "nav_bar_id=28&page_size=20&page=" in call.args[0]
+        assert "nav_bar_id=53&page_size=20&page=" in call.args[0]
+        assert call.kwargs["headers"]["Referer"] == "https://xnews.jin10.com/53"
         assert "x-token" not in call.kwargs["headers"]
 
 

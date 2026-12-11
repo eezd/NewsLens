@@ -12,6 +12,8 @@ import { deferred } from "../helpers/deferred"
 const fixture = vi.hoisted(() => ({
   requests: [] as { url: string, method: string, data: unknown, params: Record<string, unknown>, query: string }[],
   conflict: false,
+  concurrency: 1,
+  sourceWeight: 5,
   canGenerate: false,
   total: 1,
   browserCheck: undefined as string | undefined,
@@ -42,7 +44,12 @@ vi.mock("axios", async (importOriginal) => {
     } else if (url === "admin/status") {
       data = { database: true, redis: true, checked_at: "2026-12-10T00:00:00Z", ai: { available: true, master_key_ready: true, realtime: aiState, daily: aiState }, worker: { online: true, last_heartbeat_at: null } }
     } else if (url === "admin/sources") {
-      data = ["wallstreetcn", "cls", "jin10"].map(source => ({ source, enabled: true, adapter_ready: true, backfill_start_at: "2026-11-01T00:00:00+08:00", login_state: "authenticated", last_success_at: null, status_message: "", counts: { articles: 3, ready: 3, pending: 0, restricted: 0 } }))
+      data = ["wallstreetcn", "cls", "jin10"].map(source => ({ source, weight: fixture.sourceWeight, enabled: true, adapter_ready: true, backfill_start_at: "2026-11-01T00:00:00+08:00", login_state: "authenticated", last_success_at: null, status_message: "", counts: { articles: 3, ready: 3, pending: 0, restricted: 0 } }))
+    } else if (/^admin\/sources\/\w+\/weight$/.test(url)) {
+      await fixture.wait?.()
+      if (fixture.conflict) throw new actual.AxiosError("权重保存失败", "ERR_BAD_RESPONSE", c, undefined, { data: { code: 503, data: null, message: "数据库不可用" }, status: 503, statusText: "Unavailable", headers: {}, config: c })
+      fixture.sourceWeight = JSON.parse(c.data).weight
+      data = { weight: fixture.sourceWeight }
     } else if (/^admin\/sources\/\w+\/rate-limit$/.test(url)) {
       await fixture.wait?.()
       if (fixture.conflict && c.method === "put") throw new actual.AxiosError("保存失败", "ERR_BAD_RESPONSE", c, undefined, { data: { code: 503, data: null, message: "数据库不可用" }, status: 503, statusText: "Unavailable", headers: {}, config: c })
@@ -71,6 +78,12 @@ vi.mock("axios", async (importOriginal) => {
       data = coverage()
     } else if (/admin\/ai\/reports\/.+/.test(url)) {
       data = { job_id: "report-job" }
+    } else if (url === "admin/ai/realtime/concurrency") {
+      const value = c.method === "put" ? JSON.parse(c.data).max_concurrency : fixture.concurrency
+      await fixture.wait?.()
+      if (fixture.conflict) throw new actual.AxiosError("并发保存失败", "ERR_BAD_RESPONSE", c, undefined, { data: { code: 503, data: null, message: "数据库不可用" }, status: 503, statusText: "Unavailable", headers: {}, config: c })
+      if (c.method === "put") fixture.concurrency = value
+      data = { max_concurrency: value }
     } else if (url === "admin/ai/settings") {
       data = { realtime: aiState, daily: aiState }
     } else if (url.endsWith("/models")) {
@@ -127,6 +140,8 @@ beforeEach(async () => {
   useUserStore().resetToken()
   fixture.requests.length = 0
   fixture.conflict = false
+  fixture.concurrency = 1
+  fixture.sourceWeight = 5
   fixture.canGenerate = false
   fixture.total = 41
   fixture.browserCheck = undefined
@@ -256,6 +271,50 @@ describe("stitch 页面真实契约与安全边界", () => {
     expect(dialog.text()).toContain("校验异常不会认定你未登录")
     expect(fixture.requests.some(row => row.method === "post")).toBe(false)
   })
+  it.each([1, 10])("来源权重默认5、保存%i且不改变采集或模型", async (weight) => {
+    const view = await render("/admin/sources")
+    expect(view.text()).toContain("5 / 10")
+    await click("来源权重 · 财联社")
+    const input = view.get<HTMLInputElement>("input[aria-label='AI 来源权重']")
+    expect(input.element.value).toBe("5")
+    expect(input.attributes("min")).toBe("1")
+    expect(input.attributes("max")).toBe("10")
+    expect(view.get(".el-dialog").text()).toContain("不改变采集启停")
+    await input.setValue(String(weight))
+    await input.trigger("blur")
+    await view.get(".el-dialog form").trigger("submit")
+    await flushPromises()
+    const writes = fixture.requests.filter(row => ["put", "post", "patch"].includes(row.method))
+    expect(writes).toHaveLength(1)
+    expect(writes[0]?.url).toBe("admin/sources/cls/weight")
+    expect(JSON.parse(String(writes[0]?.data))).toEqual({ weight })
+    expect(view.text()).toContain("来源权重已保存；仅影响 AI 生成")
+    expect(view.text()).toContain(`${weight} / 10`)
+  })
+  it.each(["session", "unmount"])("来源权重失败不假成功、清空不可保存、%s后响应不写回", async (exit) => {
+    const view = await render("/admin/sources")
+    await click("来源权重 · 财联社")
+    fixture.conflict = true
+    await view.get(".el-dialog form").trigger("submit")
+    await flushPromises()
+    expect(view.text()).toContain("权重保存失败，未确认生效")
+    expect(view.text()).not.toContain("来源权重已保存")
+    const input = view.get("input[aria-label='AI 来源权重']")
+    await input.setValue("")
+    await input.trigger("blur")
+    expect(view.findAll(".el-dialog button").find(button => button.text() === "保存来源权重")?.attributes("disabled")).toBeDefined()
+    await input.setValue("8")
+    await input.trigger("blur")
+    fixture.conflict = false
+    const gate = deferred<void>()
+    fixture.wait = () => gate.promise
+    await view.get(".el-dialog form").trigger("submit")
+    if (exit === "session") useUserStore().resetToken()
+    else await router.replace("/dashboard")
+    gate.resolve()
+    await flushPromises()
+    expect(view.text()).not.toContain("来源权重已保存")
+  })
   it.each([120, 6001, 600000])("来源限流保存每分钟 %i 次，不改来源断点或自动创建任务", async (count) => {
     const view = await render("/admin/sources")
     await click("请求限流 · 金十头条")
@@ -294,7 +353,7 @@ describe("stitch 页面真实契约与安全边界", () => {
   })
   it("aI 未保存修改禁止测试/启用，Key 仅短暂输入并加密提交不持久化", async () => {
     const view = await render("/admin/ai")
-    const first = view.findAll("form")[0]!
+    const first = view.findAll("form").find(form => form.find("input[type='password']").exists())!
     await first.get("input[type='password']").setValue("secret-test-key")
     expect(first.findAll("button").find(b => b.text().includes("连接与强度测试"))?.attributes("disabled")).toBeDefined()
     await click("加密保存")
@@ -303,6 +362,41 @@ describe("stitch 页面真实契约与安全边界", () => {
     expect(first.get<HTMLInputElement>("input[type='password']").element.value).toBe("")
     expect(JSON.stringify(localStorage)).not.toContain("secret-test-key")
     expect(JSON.stringify(sessionStorage)).not.toContain("secret-test-key")
+  })
+  it("实时分析并发独立保存、限制1–32且不修改模型或启停", async () => {
+    const view = await render("/admin/ai")
+    const input = view.get<HTMLInputElement>("input[aria-label='实时分析最大并发数']")
+    expect(input.element.value).toBe("1")
+    expect(view.findAll("input[aria-label='实时分析最大并发数']")).toHaveLength(1)
+    expect(input.attributes("min")).toBe("1")
+    expect(input.attributes("max")).toBe("32")
+    await input.setValue("4")
+    await input.trigger("blur")
+    await click("保存并发设置")
+    const writes = fixture.requests.filter(row => row.method === "put" || row.method === "post")
+    expect(writes).toHaveLength(1)
+    expect(writes[0]?.url).toBe("admin/ai/realtime/concurrency")
+    expect(JSON.parse(String(writes[0]?.data))).toEqual({ max_concurrency: 4 })
+    expect(view.text()).toContain("并发设置已保存")
+    expect(fixture.concurrency).toBe(4)
+  })
+  it("并发设置保存失败不显示成功，旧会话保存响应不能写回", async () => {
+    const view = await render("/admin/ai")
+    const input = view.get("input[aria-label='实时分析最大并发数']")
+    await input.setValue("3")
+    await input.trigger("blur")
+    fixture.conflict = true
+    await click("保存并发设置")
+    expect(view.text()).toContain("并发设置保存失败")
+    expect(view.text()).not.toContain("并发设置已保存")
+    fixture.conflict = false
+    const gate = deferred<void>()
+    fixture.wait = () => gate.promise
+    await click("保存并发设置")
+    useUserStore().resetToken()
+    gate.resolve()
+    await flushPromises()
+    expect(view.text()).not.toContain("并发设置已保存")
   })
   it("新闻分页和关键词传给服务端，缺正文不可选，筛选后清空选择", async () => {
     const view = await render("/admin/news")

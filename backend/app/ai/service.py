@@ -15,6 +15,7 @@ from app.ai.skills import (
     NewsAnalysisResultV2,
     ReadableNewsAnalysisResult,
 )
+from app.ai.source_weights import WEIGHT_GUIDANCE, load_source_weight, load_source_weight_snapshot
 from app.api.errors import ApiError
 from app.core.time import SHANGHAI, day_window, report_due_at, utcnow
 from app.crawling.coverage import completed_ranges, merge_ranges
@@ -105,11 +106,16 @@ async def report_inputs(session, day: date):
         restricted_articles=sum(a.content_status == "restricted" for a in articles),
         missing_analyses=sum(a.id not in pair_ids for a in articles),
     )
+    weights = {
+        source: await load_source_weight_snapshot(session, source)
+        for source in sorted({article.source for _, article in pairs})
+    }
     snapshot = [
         {
             "analysis_id": str(analysis.id),
             "news_id": str(article.id),
             "news_revision": article.revision,
+            **weights[article.source],
         }
         for analysis, article in sorted(pairs, key=lambda pair: str(pair[0].id))
     ]
@@ -117,6 +123,7 @@ async def report_inputs(session, day: date):
         {
             "analysis_id": str(analysis.id),
             "source": article.source,
+            "source_weight": weights[article.source]["source_weight"],
             "published_at": article.published_at.isoformat(),
             "result": ReadableNewsAnalysisResult.model_validate(analysis.result).model_dump(),
         }
@@ -186,6 +193,7 @@ class AIService:
             data = {
                 "title": article.title,
                 "source": article.source,
+                "source_weight": (await load_source_weight(session, article.source)).weight,
                 "published_at": article.published_at.isoformat(),
                 "body": article.body_text,
             }
@@ -194,7 +202,7 @@ class AIService:
             if value.get("analysis_schema_version") == 2
             else NewsAnalysisResult
         )
-        system = value["skill"]["content"]
+        system = value["skill"]["content"] + "\n" + WEIGHT_GUIDANCE
         if schema is NewsAnalysisResultV2:
             system += "\n" + ANALYSIS_CONTRACT
         response = await client.complete(system, encode(data))
@@ -260,11 +268,16 @@ class AIService:
             raise AIError("REPORT_INPUT_CHANGED")
         # 每层节点携带原始 analysis_ids。已完成批次持久化，可由显式重试复用。
         nodes = progress.get("nodes") or [
-            {"analysis_ids": [item["analysis_id"]], "analysis": item} for item in inputs
+            {
+                "analysis_ids": [item["analysis_id"]],
+                "analysis": item,
+                "source_weights": {item["analysis_id"]: item["source_weight"]},
+            }
+            for item in inputs
         ]
         level = progress.get("level", 0)
         completed = progress.get("completed", [])
-        system = value["skill"]["content"]
+        system = value["skill"]["content"] + "\n" + WEIGHT_GUIDANCE
         budget = MAX_INPUT_CHARS - len(system) - 256
         usage = progress.get("usage", [])
         while True:
@@ -285,6 +298,11 @@ class AIService:
                 completed.append(
                     {
                         "analysis_ids": sorted(map(str, subset)),
+                        "source_weights": {
+                            analysis_id: weight
+                            for node in group
+                            for analysis_id, weight in node["source_weights"].items()
+                        },
                         "result": result.model_dump(mode="json"),
                     }
                 )

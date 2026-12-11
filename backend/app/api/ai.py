@@ -7,6 +7,11 @@ from pydantic import Field
 from sqlalchemy import select
 
 from app.ai.client import AIClient
+from app.ai.concurrency import (
+    AnalysisConcurrency,
+    load_analysis_concurrency,
+    save_analysis_concurrency,
+)
 from app.ai.config import AIConfig, AIError, CredentialStore, EnableAI, Purpose, SaveAIConfig
 from app.ai.service import enqueue_analysis, enqueue_daily
 from app.ai.skill_store import SkillStore
@@ -78,6 +83,18 @@ async def test(purpose: Purpose, request: Request, _admin: Admin):
 @router.post("/settings/{purpose}/enable")
 async def enable(purpose: Purpose, body: EnableAI, request: Request, _admin: Admin):
     return success(await CredentialStore(resources(request)).enable(purpose, body.enabled))
+
+
+@router.get("/realtime/concurrency")
+async def concurrency(request: Request, _admin: Admin):
+    async with resources(request).sessions() as session:
+        return success((await load_analysis_concurrency(session)).model_dump())
+
+
+@router.put("/realtime/concurrency")
+async def save_concurrency(body: AnalysisConcurrency, request: Request, _admin: Admin):
+    async with resources(request).sessions.begin() as session:
+        return success(await save_analysis_concurrency(session, body))
 
 
 @router.get("/jobs")

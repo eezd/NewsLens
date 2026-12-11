@@ -9,6 +9,7 @@ from sqlalchemy.dialects.postgresql import dialect
 
 import app.crawling.service as module
 from app.crawling.coverage import completed_ranges
+from app.crawling.jin10 import ADAPTER_VERSION
 from app.crawling.jin10_auth import Credential
 from app.crawling.transport import CrawlError
 
@@ -127,7 +128,7 @@ async def test_jin10_collection_never_constructs_browser_and_upgrades_checkpoint
     else:
         await service.run(lease, payload)
         checkpoint = saved[-1][1]
-        assert checkpoint["adapter_version"] == "jin10_api_v1"
+        assert checkpoint["adapter_version"] == ADAPTER_VERSION
         assert "old" not in checkpoint["page_hashes"]
         assert completed_ranges(checkpoint)[0][0] == start
         assert "page=1" in calls[0]
@@ -184,7 +185,10 @@ async def test_http_empty_and_repeated_pages_do_not_fake_coverage(
     start = datetime(2026, 11, 1, tzinfo=UTC)
     state = SimpleNamespace(
         backfill_start_at=start,
-        backfill_checkpoint={"complete": scenario == "complete"},
+        backfill_checkpoint={
+            "complete": scenario == "complete",
+            "adapter_version": ADAPTER_VERSION,
+        },
     )
     store = SimpleNamespace(
         historical=True,

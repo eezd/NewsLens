@@ -1,6 +1,7 @@
 from pydantic import AwareDatetime, Field, field_validator, model_validator
 from sqlalchemy import func, select
 
+from app.ai.source_weights import load_source_weight
 from app.api.errors import ApiError
 from app.api.schemas import BackfillSettings, StrictModel
 from app.db.models import Job, NewsArticle
@@ -39,6 +40,7 @@ async def source_dto(session, row):
     return {
         "source": row.source,
         "enabled": row.enabled,
+        "weight": (await load_source_weight(session, row.source)).weight,
         "adapter_ready": row.adapter_ready,
         "backfill_start_at": row.backfill_start_at,
         "login_state": row.login_state,

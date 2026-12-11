@@ -26,6 +26,11 @@ export interface AINews {
   revision: number
   published_at: string
 }
+export interface AnalysisConcurrency {
+  max_concurrency: number
+}
+export const getAnalysisConcurrencyApi = () => request<ApiResponseData<AnalysisConcurrency>>({ url: "admin/ai/realtime/concurrency", method: "get" })
+export const saveAnalysisConcurrencyApi = (maxConcurrency: number) => request<ApiResponseData<AnalysisConcurrency>>({ url: "admin/ai/realtime/concurrency", method: "put", data: { max_concurrency: maxConcurrency } })
 export const getAISettingsApi = () => request<ApiResponseData<Record<AIPurpose, AIState>>>({ url: "admin/ai/settings", method: "get" })
 export function saveAISettingsApi(purpose: AIPurpose, config: AIConfig, key: string) {
   return request<ApiResponseData<AIState>>({

@@ -9,6 +9,7 @@ from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import aliased
 
+from app.ai.concurrency import load_analysis_concurrency
 from app.api.errors import ApiError
 from app.api.schemas import (
     AnalyzeNewsPayload,
@@ -84,12 +85,27 @@ class JobQueue:
             return await persist(transaction)
 
     async def claim(
-        self, owner_id: str, *, lane: Literal["all", "general", "login"] = "all"
+        self, owner_id: str, *, lane: Literal["all", "general", "login", "analysis"] = "all"
     ) -> Lease | None:
-        if lane not in ("all", "general", "login"):
+        if lane not in ("all", "general", "login", "analysis"):
             raise ValueError("INVALID_WORKER_LANE")
         now = utcnow()
         async with self.sessions.begin() as session:
+            analysis_full = False
+            if lane in ("all", "analysis"):
+                # 跨 worker 串行化计数与领取；锁仅覆盖短事务，不占模型网络等待。
+                await session.execute(select(func.pg_advisory_xact_lock(2403, 1)))
+                limit = (await load_analysis_concurrency(session)).max_concurrency
+                running = await session.scalar(
+                    select(func.count())
+                    .select_from(Job)
+                    .where(
+                        Job.kind == "analyze_news",
+                        Job.status == "running",
+                        Job.lease_expires_at > now,
+                    )
+                )
+                analysis_full = running >= limit
             active = aliased(Job)
             source_busy = (
                 select(active.id)
@@ -147,10 +163,16 @@ class JobQueue:
                 .with_for_update(skip_locked=True)
                 .limit(1)
             )
-            if lane != "all":
-                candidates = candidates.where(
-                    Job.kind == "browser_login" if lane == "login" else Job.kind != "browser_login"
-                )
+            if lane == "login":
+                candidates = candidates.where(Job.kind == "browser_login")
+            elif lane == "general":
+                candidates = candidates.where(Job.kind.not_in(["browser_login", "analyze_news"]))
+            elif lane == "analysis":
+                if analysis_full:
+                    return None
+                candidates = candidates.where(Job.kind == "analyze_news")
+            elif analysis_full:
+                candidates = candidates.where(Job.kind != "analyze_news")
             job = (await session.execute(candidates)).scalar_one_or_none()
             if job is None:
                 return None

@@ -10,7 +10,15 @@
 
 ## 当前状态（2026-12-11）
 
-一期框架及三来源抽样已通过；**第三阶段公开日历、阅读页面和 RSS，以及第四阶段 AI 配置/请求与管理页已部署于 https://news.134333.xyz/**，并已上线 Stitch 界面与完整业务接入版本，当前构建 `20261211T044206Z-88127eed`。公网 HTTPS、首页/月历接口、手机布局、管理子路由登录跳转和两份合法空 RSS 已复核通过；选日/切月与阅读交互另有历史真实验证及本轮隔离夹具测试。此前正式抽样原始新闻9篇（华尔街见闻、财联社、金十各3篇），该数字是历史抽样记录，不代表后续人工回补后的实时总量；本次部署未执行在线迁移、启动采集或调用 AI，不能宣称三来源完整历史覆盖。
+一期框架及三来源抽样已通过；**第三阶段公开日历、阅读页面和 RSS，以及第四阶段 AI 配置/请求与管理页已部署于 https://news.134333.xyz/**，并已上线 Stitch 界面与完整业务接入版本，当前构建 `20261211T053424Z-134dad42`。公网 HTTPS、首页/月历接口、手机布局、管理子路由登录跳转和两份合法空 RSS 已复核通过；选日/切月与阅读交互另有历史真实验证及本轮隔离夹具测试。此前正式抽样原始新闻9篇（华尔街见闻、财联社、金十各3篇），该数字是历史抽样记录，不代表后续人工回补后的实时总量；本次部署未执行在线迁移、启动采集或调用 AI，不能宣称三来源完整历史覆盖。
+
+- **日报权重回退去重修复（2026-12-11，本地已验证，待本次部署）**：日报快照同时包含来源权重及既有 `AppSetting.version`（无配置为0），因此 **5→10→5** 的最后一次设置不再复用第一次的已完成任务。自动调度和手工生成均按新版本入队；同一版本下已失败或取消的任务仍不自动重试，不删除历史任务或放开永久去重。新增三种终态回归及快照版本检查；本轮后端locked/Ruff/格式检查、**244普通测试 /52 deselected**、离线Alembic七表无FK/破坏语句通过，前端frozen/lint/**112测试**/type/build1807通过，仅既有PURE警告。52项集成因缺显式测试连接未执行。本次准备提交当前 `dev` 并部署权重与金十栏目纠错；实际上线身份另行核验记录。
+
+- **来源权重（2026-12-11，本地已实现，未部署）**：在“新闻来源”卡片显示权重并独立编辑整数 **1–10，默认5**。仅作为 AI 按 SKILL 生成逐条分析和日报时的侧重点参考，权重越高越应关注；不代表事实可信度，不得漏掉低权重新闻或必要引用。既有 `app_settings` 以 `ai:source-weight:{source}` 独立保存，不改变采集启停、回补断点、请求限流、任务优先级、模型/Key 或测试状态，采集中也可保存。逐条分析使用生成时读取的权重，不自动重做已有单条结果；日报把权重纳入输入快照，并在每层分批汇总保留，发布前若发现权重变化则拒绝混用，后续按既有快照变化机制生成新日报。本地 locked/Ruff/格式检查89文件、**241普通测试 /52 deselected**、离线Alembic七表无FK/破坏语句通过；前端 frozen/lint/**112测试**/type/build1807通过，仅既有PURE警告。**52项集成仅收集，缺显式测试连接未执行；未调用真实 AI，也未部署。**
+
+- **金十栏目纠错（2026-12-11，已暂停并清空旧数据，代码待部署）**：目标改为 [热点头条 `/53`](https://xnews.jin10.com/53)，此前 `nav_bar_id=28` 采的是错误栏目。经官网页面脚本核实路由参数，并通过既有来源限流器匿名读取 `nav_bar_id=53` 第1/2页，第1页20条ID与目标页面逐条一致。已按用户授权停用金十、删除该来源2326条新闻（关联分析0、日报总数0），重置两类断点；金十剩余0，财联社98/华尔街见闻521保持不变，凭据/Profile及审计任务历史保留。新代码使用 `nav_bar_id=53` 和 `jin10_hot53_v1` 断点标记，旧栏目完成状态/页码/高水位/覆盖证明一律不复用；免费内容与VIP/PLUS排除规则保持。**线上仍是上方旧构建，金十保持停用；未重新启用或入队采集，须另行授权部署。** 本次本地验证：后端locked/Ruff/格式检查86文件、**229普通测试 /51 deselected**、离线Alembic七表无FK/破坏语句；前端frozen/lint/**108测试**/type/build1804通过，仅既有PURE警告。新栏目断点隔离4项回归在旧代码全红、新代码全绿；51项集成因缺显式专库/Redis连接未执行。
+
+- **实时逐条分析最大并发及清理修复已部署（2026-12-11）**：管理页“实时逐条分析”可独立设置1–32（默认1），保存在既有 `app_settings` 的 `ai:realtime:concurrency`，不修改模型/Key/SKILL快照或测试/启停状态。独立分析池动态读取设置，调低不取消在途任务；PostgreSQL短事务锁和有效租约计数限制多worker的分析总量。采集/日报general与登录login通道仍各一槽，`--once`仍总体最多一个任务。审查发现“配置故障先开始清理，随后SIGTERM/其他通道故障”会重复取消子任务，现以shield保护清理且等待全部子任务退出；两个交错回归先红后绿。已用既有 `./start.sh` 上线 **20261211T053424Z-134dad42**：后端locked/Ruff/格式检查85文件、**225普通测试 /51 deselected（12.99s）**、离线Alembic七表无FK/破坏语句通过；前端frozen/lint/**108测试**/type/build1804通过。两服务active/enabled，候选身份/API就绪/worker新心跳、HTTPS首页及新AI页面资源一致，月历/RSS200与匿名并发/任务/浏览器接口401通过。正式只读核对最大并发仍为默认1、两AI关闭、0活动任务/无浏览器、2945原文/0分析日报；未更改正式配置、启用AI、触发采集或提交推送。**51项集成仅收集，缺显式专库/Redis连接未执行**，真实PG多worker领取上限及已认证管理保存仍未作生产验收。
 
 - **worker退出清理修复已部署（2026-12-11）**：SIGTERM只通知退出，统一取消general/login通道并等待真实execute与浏览器清理完成，不再重复取消父子任务。新增真实退出链回归，覆盖重复SIGTERM、队列故障和心跳故障，确认context/Profile先于共享资源关闭。构建 `20261211T044206Z-88127eed` 已上线，两unitactive/enabled，候选身份/API就绪/worker新心跳、HTTPS首页/月历/RSS和匿名管理401通过。后端 **212普通测试 /49 deselected（5.48s）**、前端 **106测试**及静态检查/构建通过；49项集成仍缺显式测试连接未执行。未新建采集或AI任务，未在线迁移或导出Token。
 
@@ -76,7 +84,7 @@
 | --- | --- | --- |
 | 华尔街见闻 | 公开 information-flow API 两页与一篇 SSR 正文 | 付费文章标记 restricted，不提取预览冒充全文；全历史尚未跑完 |
 | 财联社 | 官方页面正常 JS 列表/加载更多两页与一篇 SSR 正文 | 不逆向签名；使用 Playwright 官方页面，允许其实际依赖 `cdnjs.cls.cn` |
-| 金十头条 | 两页列表、一篇公开正文及正式3篇正文抽样；官网 APP 二维码、正式 SDK 认证及 Profile 登录复用通过 | 当前本地规则仅采免费内容、VIP/PLUS排除；列表覆盖与免费正文齐备分别验证，不等于全历史覆盖 |
+| 金十热点头条 `/53` | 官网页面脚本确认 `nav_bar_id=53`，匿名API第1/2页正常，首页20条ID与 `/53` 页面一致；历史扫码/SDK/Profile验证仍有效 | 此前错误栏目的2326条已按授权清空，金十停用且栏目修正待部署；只采免费，未重新回补或验证本栏目全文齐备 |
 
 早期真实来源探测在隔离环境运行；随后经授权的正式小批抽样已保存9篇原始新闻，最新结果见 `MEMORY.md`。不能用少量样本或单张二维码替代三来源完整验收。
 
@@ -201,7 +209,7 @@ cd /srv/NewsLens
 
 来源页分别显示“官网登录会话”和“HTTP 采集凭据”。凭据状态为 `missing/available/expired/unavailable`；缺主密钥或解密失败明确不可用但允许匿名采集。必须配置 `AI_MASTER_KEY` 才能创建登录任务，不自动生成或替换。仅明确401对实际使用的 generation 作废并最多匿名读取一次，旧请求不能作废新凭据；403、产品不足、429不套用匿名降级。`available` 只说明 SDK 验证及密文保存成功，不证明 Token API 或会员权益已验收。Token 不返回页面、不进入任务/raw/日志，只发往 `https://reference-api.jin10.com`；跨 origin 跳转剥离，HTTP 使用独立 `DummyCookieJar`。
 
-采集直接调用官网列表 `reference?nav_bar_id=28&page_size=20&page={n}` 和正文 `reference/getOne?id={id}&type=news`；每个实际请求、重试和跳转都经过来源限流与租约检查。只把免费内容中明确 `more=false` 且非空完整正文标记 ready；VIP/PLUS付费正文不采，即便已保存 Token 也跳过。字段变化、历史缺口、空页或重复页明确失败，不切换浏览器或冒充历史覆盖。新增 checkpoint 标记 `adapter_version=jin10_api_v1`；旧未完成断点首次执行从 API 第1页重扫，保留 high_water 与已完成 coverage_ranges；旧完成回补、历史任务及已有数据不重建。
+采集目标固定为官网 [热点头条 `https://xnews.jin10.com/53`](https://xnews.jin10.com/53)，调用列表 `reference?nav_bar_id=53&page_size=20&page={n}` 和正文 `reference/getOne?id={id}&type=news`；每个实际请求、重试和跳转都经过来源限流与租约检查。只把免费内容中明确 `more=false` 且非空完整正文标记 ready；VIP/PLUS付费正文不采，即便已保存 Token 也跳过。字段变化、历史缺口、空页或重复页明确失败，不切换浏览器或冒充历史覆盖。checkpoint 标记为 `adapter_version=jin10_hot53_v1`；非此版本（含旧 `jin10_api_v1`）的断点无论是否完成，都从第1页和设置的回补起点重新扫描，丢弃其他栏目的页码、高水位及覆盖证明，避免错误跳过本栏目的历史。本次生产清理已重置金十断点但保持来源停用；源码切换本身不自动入队、启用来源或清理其他环境的数据。
 
 JSON 业务响应 `{code,data,message}`，成功 `code=0`，故障为真实 HTTP 状态；分页 `{items,total,page,page_size}`，最多 100/页。RSS 成功直接返回 `application/rss+xml`，不套 JSON。路由前缀 `/api/v1`：
 
@@ -212,6 +220,7 @@ JSON 业务响应 `{code,data,message}`，成功 `code=0`，故障为真实 HTTP
 | `POST /auth/login` | `{username,password,captcha_id,code}` → `{token}` |
 | `POST /auth/logout`、`GET /users/me` | 服务端注销/管理员身份 |
 | `GET /admin/status`、`GET /admin/sources` | 独立AI可用/已配置/已测试/已启用状态、主密钥格式就绪、worker心跳、真实来源数量及断点；不把 adapter_ready 当完整覆盖 |
+| `PUT /admin/sources/{source}/weight` | 管理员；`{weight: 1..10}` 严格整数，默认5，来源状态DTO返回 `weight`；仅影响AI输入，独立保存不检查采集空闲、不入队或修改采集配置 |
 | `PATCH /admin/sources/{source}` | `{enabled?,backfill_start_at?}`；仅指定来源，带时区且不晚于现在；活动相关任务时409，不自动采集/删除数据 |
 | `GET/PUT /admin/settings/backfill` | 显式全局批量设置，使用相同冲突规则；重复保存相同起点不重置断点 |
 | `GET /admin/news`、`GET /admin/news/{id}` | 全部原文分页，支持 q/source/date_from/date_to/category/analysis_status；详情仅管理员可读 |
@@ -220,6 +229,7 @@ JSON 业务响应 `{code,data,message}`，成功 `code=0`，故障为真实 HTTP
 | `POST /admin/sources/{source}/crawl` | `{mode: incremental/backfill/details/sample}` 显式入队；sample 仅首页最多 3 篇 |
 | `POST /admin/jobs/{id}/cancel` | 取消；旧 owner 不能提交数据/生成后继 |
 | `GET /admin/ai/settings`、`PUT /admin/ai/settings/{realtime|daily}` | 管理员分别保存实时/日报协议、Base URL、模型、思考强度和上游 Key；Key 加密存储且不回显 |
+| `GET/PUT /admin/ai/realtime/concurrency` | 独立读取/保存实时逐条分析最大并发；严格整数1–32、默认1，不改变模型配置/测试/启停 |
 | `POST /admin/ai/settings/{purpose}/models|test|enable` | 读取上游模型列表、测试所选请求与思考配置、测试后启停；能力不从模型名推断 |
 | `GET /admin/ai/news`、`POST /admin/ai/analyses` | 查看最近原文、显式勾选最多100条已取得全文的新闻入队分析 |
 | `GET /admin/ai/reports/{date}/coverage`、`POST /admin/ai/reports/{date}` | 检查日报覆盖；缺来源、全文、逐条分析或快照不符时拒绝正式发布 |
@@ -246,7 +256,7 @@ JSON 业务响应 `{code,data,message}`，成功 `code=0`，故障为真实 HTTP
 ## 时间、队列与日报
 
 - TIMESTAMPTZ；按 Asia/Shanghai 发布时间归日；默认回补 `2026-11-01T00:00:00+08:00`。完整页均到达时间下界才标记列表覆盖；空页、重复游标、RSS 结束不冒充覆盖。
-- PG jobs 唯一队列；短事务 SKIP LOCKED/同源 advisory lock，60 秒租约、15 秒心跳，owner+代次+有效期保护所有数据、断点、进度和终态提交；网络不占数据库事务。实时 10、日报/登录 20、历史 100 优先级。worker 的 general/login 各1槽，领取前按 kind 过滤，仅金十登录与采集放开互斥；`--once` 总体最多执行一个任务。SIGTERM 或任一通道基础设施异常取消并等待两槽及浏览器/子进程清理。
+- PG jobs 唯一队列；短事务 SKIP LOCKED/同源 advisory lock，60 秒租约、15 秒心跳，owner+代次+有效期保护所有数据、断点、进度和终态提交；网络不占数据库事务。实时 10、日报/登录 20、历史 100 优先级。worker 的 general（采集/日报）与login各1槽，analyze_news走独立analysis池。并发上限来自 `ai:realtime:concurrency`（默认1、1–32），动态调整；领取分析时以短advisory锁和所有worker有效running分析租约计数限额，调低仅等待在途完成、不取消。领取前按kind过滤，仅金十登录与采集放开互斥；`--once`总体最多执行一个任务，也遵守分析全局上限。SIGTERM或任一通道基础设施异常取消并等待所有通道、分析任务和浏览器/子进程清理，不重复取消父子清理链。
 - 状态 `queued/running/waiting_human/succeeded/failed/cancelled`；采集任务不叠加任务层重试，HTTP 仅安全 GET 最多三次。AI 失败不自动重试，管理员只能显式重试；已入队 AI 任务固定配置与 SKILL 快照。
 - 实时分析只处理已启用配置后取得全文的新新闻；管理员也可明确选择已有全文入队，每批最多100篇。任务固定配置与 SKILL 快照，停用或修改配置不改变已入队任务；失败任务不自动重试。自动调度在取最老100篇之前排除相同新闻版本/配置/SKILL已尝试的任务（不论状态）；日报旧快照任务同样不消耗每轮8份新任务预算，不因日期转成历史而自动重试。
 - 列表覆盖证明累计保存到既有 checkpoint 的 `coverage_ranges`，仅合并已完成且重叠/相接的区间；未完成、错误扫描不新增证明，不跨时间缺口。兼容旧完整断点，增量重扫保留既有完成区间；日报允许增量与回补区间联合覆盖完整一天，不再要求单次采集覆盖全天。此调整不补造已经丢失的旧覆盖证明，必要时须管理员显式重新采集。

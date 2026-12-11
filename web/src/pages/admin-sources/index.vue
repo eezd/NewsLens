@@ -7,12 +7,14 @@ import { useUserStore } from "@/pinia/stores/user"
 import { getSourcesApi, getStatusApi, patchSourceApi } from "./apis"
 import CrawlingPanel from "./components/CrawlingPanel.vue"
 import RateLimitSettings from "./components/RateLimitSettings.vue"
+import SourceWeightSettings from "./components/SourceWeightSettings.vue"
 
 const user = useUserStore()
 const sources = ref<SourceState[]>([])
 const status = ref<Status>()
 const request = usePageRequest()
 const rateSource = ref("")
+const weightSource = ref<SourceState>()
 const selected = ref<SourceState>()
 const startAt = ref("")
 const enabled = ref(false)
@@ -28,6 +30,13 @@ function load() {
     status.value = data.state
     sources.value = data.items
   }, "运行状态读取失败，请检查 API、数据库和 Redis")
+}
+function weightSaved(weight: number) {
+  if (!weightSource.value) return
+  const source = weightSource.value.source
+  sources.value = sources.value.map(item => item.source === source ? { ...item, weight } : item)
+  weightSource.value = undefined
+  message.value = "来源权重已保存；仅影响 AI 生成，不影响采集。"
 }
 function edit(item: SourceState) {
   selected.value = item
@@ -120,10 +129,12 @@ onBeforeUnmount(() => {
             {{ item.status_message || '暂无额外状态信息' }}
           </p><div class="counts">
             <div><b>{{ item.counts.articles }}</b><span>原文</span></div><div><b>{{ item.counts.ready }}</b><span>完整正文</span></div><div><b>{{ item.counts.pending }}</b><span>待补</span></div><div><b>{{ item.counts.restricted }}</b><span>受限</span></div>
-          </div><dl><div><dt>回补起点</dt><dd>{{ shanghaiTime(item.backfill_start_at) }}</dd></div><div><dt>最近成功</dt><dd>{{ item.last_success_at ? shanghaiTime(item.last_success_at) : '尚无成功记录' }}</dd></div></dl><el-button @click="edit(item)">
+          </div><dl><div><dt>AI 来源权重</dt><dd>{{ item.weight }} / 10</dd></div><div><dt>回补起点</dt><dd>{{ shanghaiTime(item.backfill_start_at) }}</dd></div><div><dt>最近成功</dt><dd>{{ item.last_success_at ? shanghaiTime(item.last_success_at) : '尚无成功记录' }}</dd></div></dl><el-button @click="edit(item)">
             设置 {{ sourceName(item.source) }}
           </el-button><el-button @click="rateSource = item.source">
             请求限流 · {{ sourceName(item.source) }}
+          </el-button><el-button @click="weightSource = item">
+            来源权重 · {{ sourceName(item.source) }}
           </el-button>
         </article>
       </div><p v-if="!request.loading.value && !sources.length" class="empty-state panel">
@@ -132,9 +143,10 @@ onBeforeUnmount(() => {
     </section>
     <CrawlingPanel :enabled-sources="sources.filter(item => item.enabled).map(item => item.source)" />
     <aside class="notice warning">
-      设置不会自动启动采集。停用来源不会删除历史新闻、分析或日报。存在未结束的相关采集或日报任务时，服务端将拒绝修改。
+      设置不会自动启动采集。停用来源不会删除历史新闻、分析或日报。存在未结束的相关采集或日报任务时，服务端将拒绝修改启停与回补起点；AI 来源权重可独立保存。
     </aside>
   </div>
+  <SourceWeightSettings v-if="weightSource" :key="weightSource.source" :source="weightSource.source" :initial-weight="weightSource.weight" @close="weightSource = undefined" @saved="weightSaved" />
   <RateLimitSettings v-if="rateSource" :key="rateSource" :source="rateSource" @close="rateSource = ''" />
   <el-dialog :model-value="!!selected" :title="`来源设置 · ${selected ? sourceName(selected.source) : ''}`" width="520px" :close-on-click-modal="!saving" @update:model-value="value => { if (!value && !saving) selected = undefined }">
     <el-form :disabled="saving" label-position="top" @submit.prevent="save">

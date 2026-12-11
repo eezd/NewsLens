@@ -4,10 +4,11 @@ from app.crawling.jin10_auth import Credential
 from app.crawling.transport import CrawlError
 
 API_ORIGIN = "https://reference-api.jin10.com"
+ADAPTER_VERSION = "jin10_hot53_v1"
 PUBLIC_HEADERS = {
     "x-app-id": "arU9WZF7TC9m7nWn",
     "x-version": "1.0.1",
-    "Referer": "https://xnews.jin10.com/",
+    "Referer": "https://xnews.jin10.com/53",
 }
 
 
@@ -46,7 +47,7 @@ class Jin10ApiClient:
         return data["data"]
 
     async def listing(self, page):
-        data = await self.request("/reference", {"nav_bar_id": 28, "page_size": 20, "page": page})
+        data = await self.request("/reference", {"nav_bar_id": 53, "page_size": 20, "page": page})
         if (
             not isinstance(data.get("list"), list)
             or type(data.get("page")) is not int

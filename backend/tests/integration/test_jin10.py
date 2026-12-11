@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import select, update
 
 from app.core.time import utcnow
-from app.crawling.jin10 import Jin10ApiClient
+from app.crawling.jin10 import ADAPTER_VERSION, Jin10ApiClient
 from app.crawling.jin10_auth import AUTH_KEY, Credential, Jin10CredentialStore
 from app.crawling.service import enqueue_source, make_queue
 from app.crawling.store import CrawlStore
@@ -182,7 +182,7 @@ async def test_http_three_page_continuation_and_cancel_fence(integration_resourc
     async with resources.sessions() as session:
         state = await session.get(SourceState, "jin10")
         assert state.backfill_checkpoint["cursor"] == 4
-        assert state.backfill_checkpoint["adapter_version"] == "jin10_api_v1"
+        assert state.backfill_checkpoint["adapter_version"] == ADAPTER_VERSION
     next_lease = await queue.claim("part-two", lane="general")
     assert next_lease.payload["source"] == "jin10"
     await execute(queue, next_lease)

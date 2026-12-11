@@ -4,7 +4,9 @@ import {
   enableAIApi,
   getAIModelsApi,
   getAISettingsApi,
+  getAnalysisConcurrencyApi,
   saveAISettingsApi,
+  saveAnalysisConcurrencyApi,
   testAISettingsApi
 } from "@@/apis/admin/ai"
 import { usePageRequest } from "@@/composables/usePageRequest"
@@ -38,6 +40,10 @@ const states = reactive<Record<AIPurpose, AIState>>({
 })
 const user = useUserStore()
 const request = usePageRequest()
+const concurrencyRequest = usePageRequest()
+const maxConcurrency = ref<number | undefined>(1)
+const savedConcurrency = ref<number>()
+const concurrencySaved = ref(false)
 let disposed = false
 const dirty = (purpose: AIPurpose) => !!forms[purpose].key || (!!forms[purpose].saved && JSON.stringify(forms[purpose].config) !== forms[purpose].saved)
 const protocols: { label: string, value: AIProtocol }[] = [
@@ -58,6 +64,21 @@ function setMessage(purpose: AIPurpose, value: AIState) {
   states[purpose] = value
 }
 async function load() {
+  concurrencySaved.value = false
+  await Promise.all([loadModelsConfig(), concurrencyRequest.run(getAnalysisConcurrencyApi, (data) => {
+    maxConcurrency.value = savedConcurrency.value = data.max_concurrency
+  }, "并发设置读取失败，请重试")])
+}
+async function saveConcurrency() {
+  const value = maxConcurrency.value
+  if (concurrencyRequest.loading.value || typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 32) return
+  concurrencySaved.value = false
+  await concurrencyRequest.run(() => saveAnalysisConcurrencyApi(value), (data) => {
+    maxConcurrency.value = savedConcurrency.value = data.max_concurrency
+    concurrencySaved.value = true
+  }, "并发设置保存失败，请重试")
+}
+async function loadModelsConfig() {
   await request.run(getAISettingsApi, (data) => {
     for (const purpose of ["realtime", "daily"] as const) {
       const state = data[purpose]
@@ -137,7 +158,7 @@ watch(() => user.getSessionVersion(), () => {
 <template>
   <div class="stack">
     <div class="page-heading">
-      <div><h1>AI 引擎配置</h1><p>两条独立链路，精确控制模型与推理策略。</p></div><el-button :loading="request.loading.value" :disabled="forms.realtime.busy || forms.daily.busy || dirty('realtime') || dirty('daily')" @click="load">
+      <div><h1>AI 引擎配置</h1><p>两条独立链路，精确控制模型与推理策略。</p></div><el-button :loading="request.loading.value || concurrencyRequest.loading.value" :disabled="forms.realtime.busy || forms.daily.busy || concurrencyRequest.loading.value || (savedConcurrency !== undefined && maxConcurrency !== savedConcurrency) || dirty('realtime') || dirty('daily')" @click="load">
         刷新配置
       </el-button>
     </div><p v-if="request.error.value" role="alert" class="notice error">
@@ -149,6 +170,21 @@ watch(() => user.getSessionVersion(), () => {
             <span class="icon" aria-hidden="true">{{ purpose === 'realtime' ? 'bolt' : 'auto_awesome' }}</span><div><h2>{{ purpose === "realtime" ? "实时逐条分析" : "每日完整日报" }}</h2><span>{{ purpose === 'realtime' ? 'REALTIME ANALYSIS' : 'DAILY SYNTHESIS' }}</span></div><span class="badge" :class="states[purpose].enabled ? 'success' : ''">{{ states[purpose].enabled ? '已启用' : '未启用' }}</span>
           </div>
         </template>
+        <el-form v-if="purpose === 'realtime'" label-position="top" @submit.prevent="saveConcurrency">
+          <el-form-item label="最大并发数">
+            <el-input-number v-model="maxConcurrency" aria-label="实时分析最大并发数" :min="1" :max="32" :step="1" step-strictly :disabled="savedConcurrency === undefined || concurrencyRequest.loading.value" />
+            <small>默认 1，最多 32 个逐条分析任务；多个 worker 共享此上限。调低后等待在途任务完成，不中断分析。保存并发不影响 Key、模型测试或启停状态。</small>
+          </el-form-item>
+          <el-button :loading="concurrencyRequest.loading.value" :disabled="savedConcurrency === undefined || maxConcurrency === undefined || maxConcurrency === savedConcurrency" @click="saveConcurrency">
+            保存并发设置
+          </el-button>
+          <p v-if="concurrencyRequest.error.value" role="alert">
+            {{ concurrencyRequest.error.value }}
+          </p>
+          <p v-if="concurrencySaved && maxConcurrency === savedConcurrency" role="status">
+            并发设置已保存，worker 将动态应用。
+          </p>
+        </el-form>
         <el-form :disabled="forms[purpose].busy" label-position="top" @submit.prevent="save(purpose)">
           <el-form-item label="接口规范">
             <el-select v-model="forms[purpose].config.protocol" aria-label="接口规范">

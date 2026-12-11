@@ -22,6 +22,8 @@ async def exercise(fake_resources, monkeypatch, *, once=False, fail=False):
         yield fake_resources
 
     async def claim(owner, *, lane):
+        if lane == "analysis":
+            return None
         if fail and lane == "general":
             await waiting.wait()
             raise RuntimeError("isolated queue unavailable")
