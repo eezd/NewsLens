@@ -23,12 +23,12 @@ from app.crawling.transport import CrawlError
     ],
 )
 async def test_login_check_preserves_result_category(fake_resources, result, expected):
-    limits = SimpleNamespace(guard=AsyncMock())
-    browser = BrowserRuntime(fake_resources, "jin10", limits, None, None)
+    lease_guard = AsyncMock()
+    browser = BrowserRuntime(fake_resources, "jin10", lease_guard, None, None)
     browser.page = SimpleNamespace(evaluate=AsyncMock(return_value=result))
     assert await browser.logged_in() is expected
     assert browser.login_check == result
-    assert limits.guard.await_count == 2
+    assert lease_guard.await_count == 2
 
 
 @pytest.mark.parametrize(
@@ -62,8 +62,8 @@ async def test_login_check_deadline_is_bounded(fake_resources, monkeypatch):
 
 
 async def test_login_check_cannot_hide_lease_loss(fake_resources):
-    limits = SimpleNamespace(guard=AsyncMock(side_effect=[None, CrawlError("LEASE_LOST")]))
-    browser = BrowserRuntime(fake_resources, "jin10", limits, None, None)
+    lease_guard = AsyncMock(side_effect=[None, CrawlError("LEASE_LOST")])
+    browser = BrowserRuntime(fake_resources, "jin10", lease_guard, None, None)
     browser.page = SimpleNamespace(evaluate=AsyncMock(return_value="authenticated"))
     with pytest.raises(CrawlError, match="LEASE_LOST"):
         await browser.logged_in()

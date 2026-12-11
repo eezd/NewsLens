@@ -1,3 +1,4 @@
+import asyncio
 from datetime import date
 from uuid import UUID, uuid4
 
@@ -15,6 +16,7 @@ from app.api.schemas import StrictModel
 from app.crawling.service import make_queue
 from app.db.models import Job, NewsArticle, SourceState
 from app.services.admin_queries import coverage_dto
+from app.services.news_scope import in_news_scope, news_scope_clause
 
 router = APIRouter(prefix="/api/v1/admin/ai")
 
@@ -51,7 +53,10 @@ async def save(purpose: Purpose, body: SaveAIConfig, request: Request, _admin: A
 async def models(purpose: Purpose, request: Request, _admin: Admin):
     _, _, client = await configured(resources(request), purpose)
     try:
-        return success(await client.models())
+        async with asyncio.timeout(180):
+            return success(await client.models())
+    except TimeoutError:
+        raise ApiError(502, "获取模型失败：UPSTREAM_NETWORK_ERROR") from None
     except AIError as error:
         raise ApiError(502, "获取模型失败：" + str(error)) from error
 
@@ -60,7 +65,10 @@ async def models(purpose: Purpose, request: Request, _admin: Admin):
 async def test(purpose: Purpose, request: Request, _admin: Admin):
     store, value, client = await configured(resources(request), purpose)
     try:
-        usage = await client.probe()
+        async with asyncio.timeout(180):
+            usage = await client.probe()
+    except TimeoutError:
+        raise ApiError(502, "配置测试失败：UPSTREAM_NETWORK_ERROR") from None
     except AIError as error:
         raise ApiError(502, "配置测试失败：" + str(error)) from error
     result = await store.mark_verified(purpose, value["config_hash"])
@@ -117,6 +125,8 @@ async def analyze(body: AnalyzeBatch, request: Request, _admin: Admin):
         )
         if len(rows) != len(set(body.news_ids)):
             raise ApiError(404, "有新闻不存在")
+        if any(not in_news_scope(row) for row in rows):
+            raise ApiError(409, "金十 VIP/PLUS 付费内容不参与分析", "PAID_CONTENT_EXCLUDED")
         if any(row.content_status != "ready" or not row.body_text for row in rows):
             raise ApiError(409, "只能分析已取得全文的新闻")
         ids = []
@@ -134,6 +144,7 @@ async def news(request: Request, _admin: Admin):
         rows = (
             await session.scalars(
                 select(NewsArticle)
+                .where(news_scope_clause())
                 .order_by(NewsArticle.published_at.desc(), NewsArticle.id)
                 .limit(100)
             )

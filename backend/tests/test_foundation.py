@@ -33,6 +33,13 @@ def test_password_hash_and_config_are_strict(settings):
         ("redis_url", "redis://:SECRET@localhost/0"),
         ("redis_url", "redis://:SECRET@localhost/14?db=0"),
         ("database_url", "postgresql+asyncpg://u:SECRET@localhost/postgres"),
+        ("database_url", "postgresql+asyncpg://u:SECRET@localhost/newslens?database=postgres"),
+        ("database_url", "postgresql+asyncpg://u:SECRET@localhost/newslens_test?database="),
+        (
+            "database_url",
+            "postgresql+asyncpg://u:SECRET@localhost/newslens?database=newslens&database=postgres",
+        ),
+        ("trusted_proxy_ip", "203.0.113.1"),
         ("admin_password_hash", "SECRET"),
     ]:
         with pytest.raises(ValidationError) as error:

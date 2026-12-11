@@ -6,7 +6,7 @@ from aiohttp import web
 from sqlalchemy import func, select
 
 from app.ai.client import AIClient
-from app.ai.config import AIConfig, CredentialStore, SaveAIConfig
+from app.ai.config import AIConfig, CredentialStore, SaveAIConfig, digest
 from app.ai.service import AIService, enqueue_analysis, enqueue_daily, register_ai, report_inputs
 from app.core.time import SHANGHAI, day_window, utcnow
 from app.db.models import AppSetting, DailyReport, Job, NewsAnalysis, NewsArticle, SourceState
@@ -483,3 +483,134 @@ async def test_tick_queues_due_daily_only_with_full_coverage(
         assert jobs[0].payload["config_hash"]
         assert jobs[0].payload["skill_hash"]
         assert "secret-upstream-key" not in json.dumps(jobs[0].payload)
+
+
+async def test_realtime_tick_advances_past_one_hundred_attempted_articles(
+    integration_resources, mock_upstream
+):
+    base_url, _ = mock_upstream
+    store = CredentialStore(integration_resources)
+    await configure(store, "realtime", base_url)
+    queue = JobQueue(integration_resources.sessions, {})
+    register_ai(integration_resources, queue)
+    base = utcnow() + timedelta(seconds=1)
+    article_ids = []
+    async with integration_resources.sessions.begin() as session:
+        pinned = await store.pin("realtime", session)
+        for i in range(102):
+            article = NewsArticle(
+                source="cls",
+                source_item_id=f"queue-{i}",
+                canonical_url=f"https://www.cls.cn/detail/queue-{i}",
+                title="新闻",
+                body_text="正文",
+                published_at=base,
+                fetched_at=base + timedelta(seconds=i),
+                content_status="ready",
+            )
+            session.add(article)
+            await session.flush()
+            article_ids.append(str(article.id))
+            if i < 100:
+                job_id = await enqueue_analysis(
+                    integration_resources,
+                    queue,
+                    session,
+                    article,
+                    historical=bool(i % 2),
+                    pinned=pinned,
+                )
+                job = await session.get(Job, job_id)
+                job.status = [
+                    "failed",
+                    "cancelled",
+                    "queued",
+                    "running",
+                    "waiting_human",
+                    "succeeded",
+                ][i % 6]
+    service = AIService(integration_resources, queue)
+    await service.tick()
+    await service.tick()
+    async with integration_resources.sessions() as session:
+        jobs = (await session.scalars(select(Job).where(Job.kind == "analyze_news"))).all()
+        assert len(jobs) == 102
+        assert {job.payload["news_id"] for job in jobs} == set(article_ids)
+        assert all(
+            job.status == "queued" for job in jobs if job.payload["news_id"] in article_ids[100:]
+        )
+
+
+async def test_daily_tick_advances_past_eight_failed_snapshots(
+    integration_resources, mock_upstream, monkeypatch
+):
+    import app.ai.service as module
+
+    base_url, _ = mock_upstream
+    store = CredentialStore(integration_resources)
+    await configure(store, "daily", base_url)
+    queue = JobQueue(integration_resources.sessions, {})
+    register_ai(integration_resources, queue)
+    first = date(2026, 11, 1)
+    start, _ = day_window(first)
+    _, end = day_window(first + timedelta(days=9))
+    async with integration_resources.sessions.begin() as session:
+        for state in (await session.scalars(select(SourceState))).all():
+            state.backfill_start_at = start
+            state.incremental_checkpoint = {
+                "complete": True,
+                "oldest_at": start.isoformat(),
+                "scanned_at": end.isoformat(),
+            }
+        for i in range(10):
+            article = NewsArticle(
+                source="cls",
+                source_item_id=f"daily-{i}",
+                canonical_url=f"https://www.cls.cn/detail/daily-{i}",
+                title="新闻",
+                body_text="正文",
+                published_at=start + timedelta(days=i, hours=4),
+                content_status="ready",
+            )
+            session.add(article)
+            await session.flush()
+            session.add(
+                NewsAnalysis(
+                    news_id=article.id,
+                    news_revision=article.revision,
+                    skill_hash="a" * 64,
+                    config_hash="b" * 64,
+                    model_id="test-model",
+                    reasoning_effort="off",
+                    result={
+                        "title": "分析",
+                        "summary": "摘要",
+                        "key_points": [],
+                        "impact": [],
+                        "uncertainties": [],
+                        "tags": [],
+                    },
+                    status="published",
+                    is_current=True,
+                )
+            )
+    for i in range(8):
+        async with integration_resources.sessions.begin() as session:
+            _, snapshot, _ = await report_inputs(session, first + timedelta(days=i))
+            pin = await store.pin("daily", session)
+            data = {"report_date": str(first + timedelta(days=i)), "historical": bool(i % 2), **pin}
+            job_id = await queue.enqueue(
+                "build_daily_report", data, "daily:" + digest([data, snapshot]), session=session
+            )
+            job = await session.get(Job, job_id)
+            job.status = "failed" if i % 2 else "cancelled"
+    monkeypatch.setattr(module, "utcnow", lambda: end + timedelta(hours=9))
+    service = AIService(integration_resources, queue)
+    await service.tick()
+    await service.tick()
+    async with integration_resources.sessions() as session:
+        jobs = (await session.scalars(select(Job).where(Job.kind == "build_daily_report"))).all()
+        assert len(jobs) == 10
+        assert {job.payload["report_date"] for job in jobs if job.status == "queued"} == {
+            (first + timedelta(days=i)).isoformat() for i in (8, 9)
+        }

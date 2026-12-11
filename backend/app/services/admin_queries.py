@@ -10,6 +10,7 @@ from app.ai.skills import ReadableNewsAnalysisResult
 from app.api.errors import ApiError
 from app.core.time import SHANGHAI, day_window, report_due_at, utcnow
 from app.db.models import AppSetting, DailyReport, Job, NewsAnalysis, NewsArticle
+from app.services.news_scope import news_scope_clause
 from app.services.public import analysis_dto, safe_source_url
 
 AnalysisStatus = Literal[
@@ -154,6 +155,7 @@ def news_query():
             ),
         )
         .outerjoin(Job, Job.id == latest)
+        .where(news_scope_clause())
     )
     return query, state
 

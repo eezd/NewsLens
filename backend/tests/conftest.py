@@ -12,6 +12,13 @@ from app.core.security import hash_password
 from app.main import create_app
 
 
+@pytest.fixture(autouse=True)
+def captcha_answer(monkeypatch):
+    # 只替换测试中的随机答案，仍执行真实 PNG 绘制、摘要存储及一次性认证。
+    monkeypatch.setattr("app.services.auth.generate_captcha_code", lambda: "ABCD")
+    return "ABCD"
+
+
 @pytest.fixture(scope="session")
 def password_hash():
     return hash_password("correct password")

@@ -5,15 +5,19 @@ from datetime import datetime
 from uuid import uuid4
 
 import aiohttp
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 
 from app.core.time import utcnow
-from app.crawling.adapters import ADAPTERS, Article
+from app.crawling.adapters import ADAPTERS, Article, Jin10Adapter
 from app.crawling.browser import BrowserRuntime
+from app.crawling.coverage import completed_ranges, merge_ranges
+from app.crawling.jin10 import Jin10ApiClient
+from app.crawling.jin10_auth import Jin10CredentialStore
 from app.crawling.store import CrawlStore
 from app.crawling.transport import CrawlError, HttpTransport, SourceLimiter
 from app.db.models import Job, NewsArticle, SourceState
 from app.services.jobs import Handler, JobQueue
+from app.services.news_scope import news_scope_clause
 
 
 def make_queue(resources) -> JobQueue:
@@ -41,8 +45,6 @@ async def enqueue_source(resources, source: str, mode: str):
         state = await session.get(SourceState, source, with_for_update=True)
         if state is None or not state.enabled:
             raise CrawlError("SOURCE_DISABLED")
-        if source == "jin10" and state.login_state == "manual_recovery_required":
-            raise CrawlError("MANUAL_RECOVERY_REQUIRED")
         kind = "crawl_" + mode
         existing = await session.scalar(
             select(Job.id)
@@ -67,29 +69,54 @@ class CrawlService:
         self.resources = resources
         self.queue = queue
 
-    def limiter(self, source, lease):
-        limiter = SourceLimiter(
-            self.resources.redis, self.resources.prefix, source, sessions=self.resources.sessions
-        )
-
+    def lease_guard(self, lease):
         async def guard():
             if not await self.queue.heartbeat(lease):
                 raise CrawlError("LEASE_LOST")
 
-        limiter.guard = guard
+        return guard
+
+    def limiter(self, source, lease):
+        limiter = SourceLimiter(
+            self.resources.redis, self.resources.prefix, source, sessions=self.resources.sessions
+        )
+        limiter.guard = self.lease_guard(lease)
         return limiter
 
+    @contextlib.asynccontextmanager
+    async def runtime(self, source, lease, store, state):
+        limiter = self.limiter(source, lease)
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=45),
+            headers={"User-Agent": "NewsLens/0.2 (+news research)"},
+            cookie_jar=aiohttp.DummyCookieJar() if source == "jin10" else None,
+        ) as session:
+            http = HttpTransport(session, limiter, source)
+            if source == "jin10":
+                client = Jin10ApiClient(
+                    http, Jin10CredentialStore(self.resources), store, state.backfill_start_at
+                )
+                yield Jin10Adapter(client), http, None
+            else:
+                async with BrowserRuntime(
+                    self.resources, source, self.lease_guard(lease), self.queue, lease
+                ) as browser:
+                    yield ADAPTERS[source], http, browser
+
     async def login(self, lease, payload):
-        limiter = self.limiter("jin10", lease)
+        credentials = Jin10CredentialStore(self.resources)
+        credentials.check_key()
         store = CrawlStore(self.resources, self.queue, lease, "jin10")
         state = await store.state()
         try:
             async with BrowserRuntime(
-                self.resources, "jin10", limiter, self.queue, lease
+                self.resources, "jin10", self.lease_guard(lease), self.queue, lease
             ) as browser:
                 result = await browser.human_login()
+                token = await browser.export_token()
                 async with self.resources.sessions.begin() as session:
                     _, current = await store.locked(session, state.backfill_start_at)
+                    await credentials.save(token, session)
                     current.login_state = "authenticated"
                 return result
         except CrawlError as error:
@@ -102,16 +129,8 @@ class CrawlService:
         source = payload["source"]
         store = CrawlStore(self.resources, self.queue, lease, source)
         state = await store.state()
-        if source == "jin10" and state.login_state == "manual_recovery_required":
-            raise CrawlError("MANUAL_RECOVERY_REQUIRED")
-        limiter = self.limiter(source, lease)
         articles = []
-        async with (
-            aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as session,
-            BrowserRuntime(self.resources, source, limiter, self.queue, lease) as browser,
-        ):
-            http = HttpTransport(session, limiter, source)
-            adapter = ADAPTERS[source]
+        async with self.runtime(source, lease, store, state) as (adapter, http, browser):
             listing = await adapter.listing(http, browser)
             candidates = sorted(
                 (a for a in listing.articles if a.published_at >= state.backfill_start_at),
@@ -145,32 +164,38 @@ class CrawlService:
         source = payload["source"]
         store = CrawlStore(self.resources, self.queue, lease, source)
         state = await store.state()
-        if source == "jin10" and state.login_state == "manual_recovery_required":
-            raise CrawlError("MANUAL_RECOVERY_REQUIRED")
+        eligible = NewsArticle.content_status == "pending"
+        if source == "jin10":
+            credential = await Jin10CredentialStore(self.resources).credential()
+            eligible = or_(
+                eligible,
+                and_(
+                    NewsArticle.content_status == "restricted",
+                    NewsArticle.raw_payload["auth_generation"].astext.is_distinct_from(
+                        credential.generation
+                    ),
+                ),
+            )
         async with self.resources.sessions() as session:
             rows = (
                 await session.scalars(
                     select(NewsArticle)
                     .where(
                         NewsArticle.source == source,
-                        NewsArticle.content_status == "pending",
+                        news_scope_clause(),
+                        eligible,
                         NewsArticle.published_at >= state.backfill_start_at,
                     )
                     .order_by(NewsArticle.fetched_at, NewsArticle.id)
                     .limit(20)
                 )
             ).all()
-        limiter = self.limiter(source, lease)
         articles = []
-        async with (
-            aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as session,
-            BrowserRuntime(self.resources, source, limiter, self.queue, lease) as browser,
-        ):
-            http = HttpTransport(session, limiter, source)
+        async with self.runtime(source, lease, store, state) as (adapter, http, browser):
             for row in rows:
                 item = Article(row.source_item_id, row.canonical_url, row.title, row.published_at)
                 try:
-                    item = await ADAPTERS[source].detail(http, browser, item)
+                    item = await adapter.detail(http, browser, item)
                 except CrawlError as error:
                     item.error = str(error)
                     articles.append(item)
@@ -184,15 +209,19 @@ class CrawlService:
 
     async def run(self, lease, payload):
         source = payload["source"]
-        adapter = ADAPTERS[source]
         store = CrawlStore(self.resources, self.queue, lease, source)
         state = await store.state()
-        if source == "jin10" and state.login_state == "manual_recovery_required":
-            raise CrawlError("MANUAL_RECOVERY_REQUIRED")
         start = state.backfill_start_at
         if lease.kind == "crawl_backfill" and datetime.fromisoformat(payload["start_at"]) != start:
             raise CrawlError("SETTINGS_CHANGED")
         checkpoint = dict(getattr(state, store.column))
+        proven = completed_ranges(checkpoint)
+        if (
+            source == "jin10"
+            and not checkpoint.get("complete")
+            and checkpoint.get("adapter_version") != "jin10_api_v1"
+        ):
+            checkpoint = {"high_water": checkpoint.get("high_water")}
         if checkpoint.get("error") in ("HISTORY_UNSUPPORTED", "HISTORY_GAP"):
             checkpoint = {"high_water": checkpoint.get("high_water")}
         if checkpoint.get("complete"):
@@ -200,6 +229,9 @@ class CrawlService:
             if store.historical:
                 return {"source": source, "coverage": "already_complete"}
             checkpoint = {"high_water": checkpoint.get("high_water")}
+        checkpoint["coverage_ranges"] = [
+            [lower.isoformat(), upper.isoformat()] for lower, upper in proven
+        ]
         floor = (
             datetime.fromisoformat(checkpoint["high_water"])
             if checkpoint.get("high_water")
@@ -209,19 +241,9 @@ class CrawlService:
         latest = checkpoint.get("latest_at")
         seen = set(checkpoint.get("page_hashes", []))
         saved = 0
-        limiter = self.limiter(source, lease)
         try:
-            async with (
-                aiohttp.ClientSession(
-                    timeout=aiohttp.ClientTimeout(total=45),
-                    headers={"User-Agent": "NewsLens/0.2 (+news research)"},
-                ) as session,
-                BrowserRuntime(self.resources, source, limiter, self.queue, lease) as browser,
-            ):
-                http = HttpTransport(session, limiter, source)
+            async with self.runtime(source, lease, store, state) as (adapter, http, browser):
                 for batch in range(3):
-                    if source == "jin10":
-                        await browser.checkpoint()
                     listing = await adapter.listing(http, browser, cursor)
                     if not listing.articles:
                         # 空页不是时间覆盖证明，即使正常返回也保留历史缺口。
@@ -270,6 +292,8 @@ class CrawlService:
                             else "HISTORY_GAP"
                         )
                     # 详情未齐单独计数；列表覆盖和可分析完整性不得混为一谈。
+                    scanned_at, oldest_at = utcnow(), min(dates)
+                    ranges = merge_ranges([*proven, (oldest_at, scanned_at)] if covered else proven)
                     checkpoint = {
                         "cursor": None if covered else listing.cursor,
                         "latest_at": latest,
@@ -278,11 +302,20 @@ class CrawlService:
                         else checkpoint.get("high_water"),
                         "complete": covered,
                         "page_hashes": [] if covered else sorted(seen),
-                        "scanned_at": utcnow().isoformat(),
-                        "oldest_at": min(dates).isoformat(),
-                        "pending_details": sum(a.status != "ready" for a in articles),
+                        "scanned_at": scanned_at.isoformat(),
+                        "oldest_at": oldest_at.isoformat(),
+                        "coverage_ranges": [
+                            [lower.isoformat(), upper.isoformat()] for lower, upper in ranges
+                        ],
+                        "pending_details": sum(
+                            a.status != "ready" and a.error != "PAID_CONTENT_EXCLUDED"
+                            for a in articles
+                        ),
+                        "skipped_paid": sum(a.error == "PAID_CONTENT_EXCLUDED" for a in articles),
                         "error": error,
                     }
+                    if source == "jin10":
+                        checkpoint["adapter_version"] = "jin10_api_v1"
                     if batch < 2 or covered or error:
                         await store.save(articles, checkpoint, start)
                     # 最后一页与后继仍原子保存，但先退出浏览器上下文。

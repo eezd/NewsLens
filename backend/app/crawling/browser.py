@@ -10,7 +10,8 @@ from uuid import uuid4
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
-from app.crawling.transport import CrawlError, allowed_url
+from app.crawling.jin10_auth import decode_token
+from app.crawling.transport import CrawlError
 
 LOGIN_CHECK_STATES = frozenset(
     {
@@ -26,12 +27,12 @@ LOGIN_CHECK_STATES = frozenset(
 
 
 class BrowserRuntime:
-    """worker 独占上下文；API 只鉴权转发，不创建第二个登录浏览器。"""
+    """worker 独占上下文；浏览器只校验租约，不接入 HTTP 来源限流。"""
 
-    def __init__(self, resources, source, limiter, queue, lease):
+    def __init__(self, resources, source, lease_guard, queue, lease):
         self.resources = resources
         self.source = source
-        self.limiter = limiter
+        self.lease_guard = lease_guard
         self.queue = queue
         self.lease = lease
         self.session_id = uuid4().hex
@@ -126,8 +127,8 @@ class BrowserRuntime:
 
     async def ensure_active(self):
         self.check_failure()
-        if self.limiter is not None and self.limiter.guard:
-            await self.limiter.guard()
+        if self.lease_guard is not None:
+            await self.lease_guard()
 
     async def _close_popup(self, page):
         # 接管范围只有当前业务页面；拒绝创建独立弹窗/新浏览器登录链。
@@ -318,44 +319,17 @@ class BrowserRuntime:
         await self.ensure_active()
         return self.cls_rows
 
-    async def jin10_listing(self, page_number: int):
-        await self.start()
-        await self.checkpoint()
-        url = (
-            "https://xnews.jin10.com/"
-            if page_number == 1
-            else f"https://xnews.jin10.com/page/{page_number}"
-        )
-        await self.page.goto(url, wait_until="commit", timeout=120000)
-        # 数据就绪不依赖前台动画帧；Xvfb 或后台页面可能暂停 requestAnimationFrame。
-        await self.page.wait_for_function(
-            "() => (window.__NUXT__?.data || []).some(d => Array.isArray(d.list))",
-            polling=100,
-            timeout=120000,
-        )
-        data = await self.page.evaluate(
-            "() => (window.__NUXT__?.data || []).find(d => Array.isArray(d.list))?.list"
-        )
+    async def export_token(self):
         await self.ensure_active()
-        return data
-
-    async def jin10_detail(self, url: str):
-        if not allowed_url(self.source, url, browser=True):
-            raise CrawlError("UNEXPECTED_ORIGIN")
-        await self.start()
-        await self.checkpoint()
-        await self.page.goto(url, wait_until="commit", timeout=120000)
-        await self.page.wait_for_function(
-            "() => (window.__NUXT__?.data || []).some(d => d.news)", polling=100, timeout=120000
-        )
-        data = await self.page.evaluate("""() => {
-          const n = (window.__NUXT__?.data || []).find(d => d.news)?.news;
-          if (!n) return null;
-          return {id:n.id, title:n.title, content:n.content, access:n.access,
-                  more:n.more, display_datetime:n.display_datetime};
-        }""")
+        cookies = await self.context.cookies("https://xnews.jin10.com/")
+        values = [cookie["value"] for cookie in cookies if cookie["name"] == "x-token"]
+        if not values:
+            raise CrawlError("JIN10_TOKEN_MISSING")
+        if len(values) != 1:
+            raise CrawlError("JIN10_TOKEN_AMBIGUOUS")
+        token = decode_token(values[0])
         await self.ensure_active()
-        return data
+        return token
 
     async def human_login(self):
         await self.start()

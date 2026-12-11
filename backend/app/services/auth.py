@@ -5,7 +5,7 @@ import uuid
 
 from app.api.errors import ApiError
 from app.api.schemas import LoginRequest
-from app.core.security import captcha_image, digest_secret, verify_password
+from app.core.security import captcha_image, digest_secret, generate_captcha_code, verify_password
 from app.db.session import Resources
 
 # 原子计数+首次过期，进程中断不会留下永久限流键。
@@ -31,7 +31,7 @@ class AuthService:
     async def captcha(self, client: str) -> dict:
         # 验证码本身也限流，避免匿名请求无限创建 Redis 键。
         await self.limit("captcha", client)
-        code = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(4))
+        code = generate_captcha_code()
         captcha_id = str(uuid.uuid4())
         await self.redis.set(f"{self.prefix}captcha:{captcha_id}", digest_secret(code), ex=120)
         return {"captcha_id": captcha_id, "image": captcha_image(code)}

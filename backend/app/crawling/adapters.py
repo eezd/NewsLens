@@ -6,6 +6,7 @@ from urllib.parse import urlencode
 from lxml import etree, html
 
 from app.core.time import SHANGHAI
+from app.crawling.jin10 import Jin10AccessDenied, news_id
 from app.crawling.transport import CrawlError
 
 
@@ -161,46 +162,100 @@ class ClsAdapter:
 class Jin10Adapter:
     source = "jin10"
 
+    @staticmethod
+    def products_required(row):
+        access = row.get("access", {})
+        if not isinstance(access, dict):
+            raise CrawlError("DETAIL_STRUCTURE_CHANGED")
+        return bool(
+            any(row.get(flag) for flag in ("vip", "elite_vip", "super_vip", "plus"))
+            or access.get("has_products")
+            or access.get("products")
+        )
+
+    @staticmethod
+    def exclude_paid(article):
+        article.raw["products_required"] = True
+        article.status, article.error, article.body = "restricted", "PAID_CONTENT_EXCLUDED", None
+        return article
+
+    def __init__(self, client=None):
+        self.client = client
+
     async def listing(self, http, browser, cursor=None) -> Listing:
         page = int(cursor or 1)
-        data = await browser.jin10_listing(page)
-        if not isinstance(data, list):
-            raise CrawlError("INVALID_LISTING")
-        articles = []
-        for row in data:
-            if row.get("type") != "news":
-                continue
-            articles.append(
-                Article(
-                    str(row["id"]),
-                    f"https://xnews.jin10.com/details/{row['id']}",
-                    row["title"],
-                    stamp(row["display_datetime"]),
-                    raw={"products": row.get("access", {}).get("products", [])},
+        if page < 1:
+            raise CrawlError("INVALID_CURSOR")
+        data = await self.client.listing(page)
+        rows = [*data.get("top_articles", []), *data["list"]] if page == 1 else data["list"]
+        articles, seen = [], set()
+        try:
+            for row in rows:
+                if row.get("type") != "news":
+                    continue
+                item_id = news_id(row["id"])
+                if not isinstance(row["title"], str) or not row["title"].strip():
+                    raise CrawlError("LISTING_STRUCTURE_CHANGED")
+                if item_id in seen:
+                    continue
+                seen.add(item_id)
+                articles.append(
+                    Article(
+                        item_id,
+                        f"https://xnews.jin10.com/details/{item_id}",
+                        row["title"],
+                        stamp(row["display_datetime"]),
+                        raw={"products_required": self.products_required(row)},
+                    )
                 )
-            )
-        return Listing(articles, page + 1, exhausted=len(data) < 20)
+        except (KeyError, TypeError, ValueError, AttributeError) as error:
+            raise CrawlError("LISTING_STRUCTURE_CHANGED") from error
+        return Listing(
+            articles, page + 1, exhausted=page * 20 >= data["total"] or len(data["list"]) < 20
+        )
 
     async def detail(self, http, browser, article: Article) -> Article:
-        row = await browser.jin10_detail(article.source_url)
-        if row is None:
-            article.status = "restricted"
-            article.error = "ACCESS_RESTRICTED"
+        # 列表已明确 VIP/PLUS 时不请求正文，但仍保留发布时间用于分页覆盖判定。
+        if article.raw.get("products_required"):
+            return self.exclude_paid(article)
+        try:
+            row, credential = await self.client.detail(article.source_item_id)
+        except Jin10AccessDenied as error:
+            article.raw = {"auth_generation": error.generation}
+            article.status, article.error = "restricted", "ACCESS_RESTRICTED"
             return article
-        if str(row["id"]) != article.source_item_id:
-            raise CrawlError("DETAIL_ID_MISMATCH")
-        # 付费权益字段尚未验证前拒绝把预览当全文；不绕过权益检查。
-        if row.get("access", {}).get("products") or row.get("more"):
-            article.status = "restricted"
-            article.error = "ENTITLEMENT_UNVERIFIED"
-        else:
-            article.body = text_content(row.get("content", ""))
-            if not article.body:
-                raise CrawlError("EMPTY_DETAIL")
-            article.status = "ready"
-            article.title = row["title"]
-            article.published_at = stamp(row["display_datetime"])
-        return article
+        article.raw = {"auth_generation": credential.generation}
+        try:
+            if news_id(row["id"]) != article.source_item_id:
+                raise CrawlError("DETAIL_ID_MISMATCH")
+            access = row["access"]
+            if (
+                row["type"] != "news"
+                or type(row["more"]) is not bool
+                or not isinstance(access, dict)
+                or type(access.get("has_products")) is not bool
+                or not isinstance(access.get("products"), list)
+                or any(not isinstance(p, str) for p in access["products"])
+                or not isinstance(row["content"], str)
+            ):
+                raise CrawlError("DETAIL_STRUCTURE_CHANGED")
+            paid = self.products_required(row)
+            article.title, article.published_at = row["title"], stamp(row["display_datetime"])
+            if not isinstance(article.title, str) or not article.title.strip():
+                raise CrawlError("DETAIL_STRUCTURE_CHANGED")
+            article.raw.update(products=access["products"], more=row["more"])
+            if paid:
+                return self.exclude_paid(article)
+            if row["more"]:
+                article.status, article.error = "restricted", "ENTITLEMENT_UNVERIFIED"
+            else:
+                article.body = text_content(row["content"])
+                if not article.body:
+                    raise CrawlError("EMPTY_DETAIL")
+                article.status = "ready"
+            return article
+        except (KeyError, TypeError, ValueError) as error:
+            raise CrawlError("DETAIL_STRUCTURE_CHANGED") from error
 
 
 ADAPTERS = {

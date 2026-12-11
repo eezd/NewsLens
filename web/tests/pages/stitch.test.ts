@@ -15,6 +15,9 @@ const fixture = vi.hoisted(() => ({
   canGenerate: false,
   total: 1,
   browserCheck: undefined as string | undefined,
+  authStatus: "missing" as "missing" | "available" | "expired" | "unavailable",
+  authWait: undefined as undefined | (() => Promise<void>),
+  loginSaveFailure: false,
   wait: undefined as undefined | (() => Promise<void>)
 }))
 vi.mock("@/router/config", async () => {
@@ -44,6 +47,10 @@ vi.mock("axios", async (importOriginal) => {
       await fixture.wait?.()
       if (fixture.conflict && c.method === "put") throw new actual.AxiosError("保存失败", "ERR_BAD_RESPONSE", c, undefined, { data: { code: 503, data: null, message: "数据库不可用" }, status: 503, statusText: "Unavailable", headers: {}, config: c })
       data = c.method === "put" ? JSON.parse(c.data) : { requests_per_minute: 30, min_interval_ms: 1000 }
+    } else if (url === "admin/sources/jin10/auth") {
+      const status = fixture.authStatus
+      await fixture.authWait?.()
+      data = { status, saved_at: null, verified_at: null, last_error: status === "unavailable" ? "JIN10_AUTH_KEY_UNAVAILABLE" : null }
     } else if (url === "admin/browser/jin10") {
       data = fixture.browserCheck === undefined ? null : { session_id: "browser-fixture", mode: "waiting_human", login_check: fixture.browserCheck }
     } else if (url === "admin/news") {
@@ -55,7 +62,7 @@ vi.mock("axios", async (importOriginal) => {
     } else if (url === "admin/ai/analyses") {
       data = { job_ids: ["new-job"] }
     } else if (url === "admin/jobs") {
-      data = { items: [job], total: 41, page: c.params?.page ?? 1, page_size: 20, counts: { queued: 24, running: 3, waiting_human: 2, succeeded: 10, failed: 2, cancelled: 0 } }
+      data = { items: [fixture.loginSaveFailure ? { ...job, kind: "browser_login", last_error: "任务执行失败: JIN10_TOKEN_MISSING" } : job], total: 41, page: c.params?.page ?? 1, page_size: 20, counts: { queued: 24, running: 3, waiting_human: 2, succeeded: 10, failed: 2, cancelled: 0 } }
     } else if (url === "admin/ai/jobs/job-1/retry") {
       data = { job_id: "retry-job" }
     } else if (url === "admin/reports") {
@@ -123,6 +130,9 @@ beforeEach(async () => {
   fixture.canGenerate = false
   fixture.total = 41
   fixture.browserCheck = undefined
+  fixture.authStatus = "missing"
+  fixture.authWait = undefined
+  fixture.loginSaveFailure = false
   fixture.wait = undefined
   await router.replace("/login")
 })
@@ -176,6 +186,47 @@ describe("stitch 页面真实契约与安全边界", () => {
     const view = await render("/admin/skills?purpose=daily")
     for (const name of ["sources", "ai", "news", "reports", "jobs", "skills"]) expect(view.find(`a[href='/admin/${name}']`).exists()).toBe(true)
     expect(fixture.requests.some(row => row.url === "admin/skills/daily")).toBe(true)
+  })
+  it.each([
+    ["missing", "未保存"],
+    ["available", "凭据可用（会员权益未验证）"],
+    ["expired", "已过期，请显式登录保存"],
+    ["unavailable", "不可用，请检查 AI_MASTER_KEY 或密文"]
+  ] as const)("金十 HTTP 凭据 %s 不暴露秘密且不自动采集", async (status, text) => {
+    fixture.authStatus = status
+    const view = await render("/admin/sources")
+    expect(view.text()).toContain(text)
+    expect(view.text()).toContain("HTTP 采集不启动浏览器")
+    expect(view.text()).toContain("每次最多20条")
+    expect(fixture.requests.some(row => row.method === "post")).toBe(false)
+    expect(view.find("input[type='password']").exists()).toBe(false)
+    if (status === "unavailable") expect(view.text()).toContain("JIN10_AUTH_KEY_UNAVAILABLE")
+  })
+  it("sDK 成功但 Token 保存失败仍显示真实任务失败", async () => {
+    fixture.browserCheck = "authenticated"
+    fixture.loginSaveFailure = true
+    const view = await render("/admin/sources")
+    await click("打开金十浏览器")
+    expect(view.text()).toContain("JIN10_TOKEN_MISSING")
+    expect(view.text()).toContain("只有 SDK 成功且凭据保存成功才完成任务")
+    expect(view.text()).toContain("不覆盖旧有效凭据")
+    expect(fixture.requests.some(row => row.method === "post")).toBe(false)
+  })
+  it("金十凭据旧请求在卸载和新会话后不覆盖新状态", async () => {
+    const pending = deferred<void>()
+    fixture.authStatus = "expired"
+    fixture.authWait = () => pending.promise
+    await render("/admin/sources")
+    wrapper?.unmount()
+    wrapper = undefined
+    useUserStore().resetToken()
+    fixture.authWait = undefined
+    fixture.authStatus = "available"
+    const view = await render("/admin/sources")
+    pending.resolve()
+    await flushPromises()
+    expect(view.text()).toContain("凭据可用（会员权益未验证）")
+    expect(view.text()).not.toContain("已过期，请显式登录保存")
   })
   it("金十手动会话提示已登录仍等待确认，打开弹窗不自动创建任务", async () => {
     const view = await render("/admin/sources")

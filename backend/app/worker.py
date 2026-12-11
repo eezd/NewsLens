@@ -56,12 +56,10 @@ async def run(*, once: bool = False) -> None:
     owner = str(uuid.uuid4())
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
-    active_task = None
 
     def terminate():
+        # 信号只通知退出，由下方统一取消通道，避免打断任务已经开始的清理。
         stop.set()
-        if active_task:
-            active_task.cancel()
 
     loop.add_signal_handler(signal.SIGTERM, terminate)
     async with resources_context(Settings()) as resources:
@@ -77,38 +75,47 @@ async def run(*, once: bool = False) -> None:
                 )
                 await asyncio.sleep(15)
 
-        pulse = asyncio.create_task(worker_pulse())
-        try:
+        async def lane_loop(lane):
+            nonlocal last_ai_tick
             while not stop.is_set():
                 await resources.redis.ping()
-                if pulse.done():
-                    await pulse  # 心跳故障不得继续领取任务。
-                if loop.time() - last_ai_tick >= 15:
+                if lane != "login" and loop.time() - last_ai_tick >= 15:
                     await ai.tick()
                     last_ai_tick = loop.time()
-                lease = await queue.claim(owner)
+                lease = await queue.claim(owner + ":" + lane, lane=lane)
                 if stop.is_set():
                     return
                 if lease:
-                    active_task = asyncio.create_task(execute(queue, lease))
                     try:
-                        await active_task
+                        await execute(queue, lease)
                     except asyncio.CancelledError:
                         if not stop.is_set():
                             raise
-                    finally:
-                        active_task = None
-                else:
-                    logger.info("无可执行任务")
                 if once:
                     return
                 try:
                     await asyncio.wait_for(stop.wait(), timeout=1)
                 except TimeoutError:
                     pass
+
+        pulse = asyncio.create_task(worker_pulse())
+        lanes = [
+            asyncio.create_task(lane_loop(lane))
+            for lane in (["all"] if once else ["general", "login"])
+        ]
+        stopped = asyncio.create_task(stop.wait())
+        try:
+            done, _ = await asyncio.wait(
+                [pulse, stopped, *lanes], return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in done:
+                await task  # 通道或全局心跳基础设施失败时，退出并清理所有活动任务。
         finally:
-            pulse.cancel()
-            await asyncio.gather(pulse, return_exceptions=True)
+            stop.set()
+            for task in [pulse, stopped, *lanes]:
+                task.cancel()
+            await asyncio.gather(pulse, stopped, *lanes, return_exceptions=True)
+            loop.remove_signal_handler(signal.SIGTERM)
 
 
 def main() -> None:

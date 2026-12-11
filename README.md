@@ -4,13 +4,21 @@
 
 ## 代码托管
 
-- 公开仓库：<https://git.134333.xyz/eezd/NewsLens>；稳定分支 `main`、开发分支 `dev`。
-- 本次仅接入源码托管；普通 push 不运行 CI、发布、GitHub 同步或本机部署，尚未配置手动发布/同步工作流。
+- 公开仓库：<https://git.134333.xyz/eezd/NewsLens>；稳定分支 `main`、开发分支 `dev`。后续日常开发在 `dev` 进行，稳定交付后将 `main` 同步回 `dev`；commit、push、部署仍分别需要明确授权。
+- 当前托管仅同步源码；普通 push 不运行 CI、发布、GitHub 同步或本机部署，尚未配置手动发布/同步工作流。
 - `.env`、浏览器 Profile、`var/`、`runtime/`、依赖目录和构建产物不上传。`MEMORY.md` 是本机交接记录，保留在本地；下文对它的引用用于本机运维历史，不属于新克隆仓库必需的运行文件。
 
-## 当前状态（2026-12-10）
+## 当前状态（2026-12-11）
 
-一期框架及三来源抽样已通过；**第三阶段公开日历、阅读页面和 RSS，以及第四阶段 AI 配置/请求与管理页已部署于 https://news.134333.xyz/**，并已上线 Stitch 界面与完整业务接入版本，当前构建 `20261210T101915Z-baf08ec3`。公网 HTTPS、首页/月历接口、手机布局、管理子路由登录跳转和两份合法空 RSS 已复核通过；选日/切月与阅读交互另有历史真实验证及本轮隔离夹具测试。此前正式抽样原始新闻9篇（华尔街见闻、财联社、金十各3篇），该数字是历史抽样记录，不代表后续人工回补后的实时总量；本次部署未执行在线迁移、启动采集或调用 AI，不能宣称三来源完整历史覆盖。
+一期框架及三来源抽样已通过；**第三阶段公开日历、阅读页面和 RSS，以及第四阶段 AI 配置/请求与管理页已部署于 https://news.134333.xyz/**，并已上线 Stitch 界面与完整业务接入版本，当前构建 `20261211T044206Z-88127eed`。公网 HTTPS、首页/月历接口、手机布局、管理子路由登录跳转和两份合法空 RSS 已复核通过；选日/切月与阅读交互另有历史真实验证及本轮隔离夹具测试。此前正式抽样原始新闻9篇（华尔街见闻、财联社、金十各3篇），该数字是历史抽样记录，不代表后续人工回补后的实时总量；本次部署未执行在线迁移、启动采集或调用 AI，不能宣称三来源完整历史覆盖。
+
+- **worker退出清理修复已部署（2026-12-11）**：SIGTERM只通知退出，统一取消general/login通道并等待真实execute与浏览器清理完成，不再重复取消父子任务。新增真实退出链回归，覆盖重复SIGTERM、队列故障和心跳故障，确认context/Profile先于共享资源关闭。构建 `20261211T044206Z-88127eed` 已上线，两unitactive/enabled，候选身份/API就绪/worker新心跳、HTTPS首页/月历/RSS和匿名管理401通过。后端 **212普通测试 /49 deselected（5.48s）**、前端 **106测试**及静态检查/构建通过；49项集成仍缺显式测试连接未执行。未新建采集或AI任务，未在线迁移或导出Token。
+
+- **仅采免费金十及浏览器独立租约已部署（2026-12-11）**：用户明确允许停止重复回补后，取消当时运行的金十回补段，等待 worker 退出清理，再使用既有 `./start.sh` 切换构建 `20261211T041653Z-48c71d37`。VIP/PLUS跳过正文请求、补抓、AI和日报缺口；Playwright只接独立租约回调，不持有来源限流器，HTTP采集限流不变。两服务active/enabled，候选身份/就绪/新worker心跳和HTTPS首页、月历、RSS、匿名管理401通过；核心9模块与候选一致。流水线后端 **209普通测试 /49 deselected（5.46s）**、前端 **106测试**及lint/type/build通过。49项集成缺显式测试连接未执行。部署后0活动任务、无浏览器会话、两AI关闭；金十2326条列表记录=1262ready/592pending/472明确付费，472条从业务范围排除但未删除。首次列表扫描已覆盖11月1日起点，592条免费正文缺口仍在，不能宣称全文回补完成。未自动重建采集、导出Token、调用AI、在线迁移或提交推送。
+
+- **金十登录/采集解耦及401上下文修复已部署（2026-12-10）**：Playwright 仅人工登录及官方 SDK 验证；列表、分页和正文改为官网 HTTP API，不启动采集 Chromium、无浏览器兜底。Token 以独立 AAD 的 AES-GCM 密文保存在现有 `app_settings`，复用 `AI_MASTER_KEY`；worker 普通/登录各一槽。仅实际携带 Token 的 API 请求返回 HTTP/JSON 401 才允许作废对应凭据；跨 origin 剥离 Token、跳回原站或安全重试后无 Token 的401只标记访问受限。新增10项回归覆盖这些路径。未新增依赖、表或迁移，真实账号 Token API、会员全文和正式回补仍未验收；部署后 HTTP 凭据状态为 `missing`，不自动导出旧 Profile，也未自动采集。
+
+- **此前八项全功能审查修复已一并部署（2026-12-10）**：包括专库 URL 校验、AI 队头阻塞、连续采集覆盖、PNG 验证码、反代访客独立限流、AI 超时、RSS SQL 限量及首页 hash 链接。本站 Nginx 已安装专用访客头覆盖与200秒读取超时，正式 `TRUSTED_PROXY_IP=127.0.0.1` 配套加载。API/worker active/enabled，HTTPS 首页与新管理资源和候选一致；ready/月历/两份 RSS、PNG 验证码、匿名管理接口401及1440/390页面登录保护通过。部署后仍622原文（金十3）、0分析/日报、0活动任务，两AI关闭；未在线迁移、创建登录或触发采集/AI，未提交/推送。后端 **189普通测试**、前端 **106测试**及构建、部署替身 **5项**通过；缺显式测试连接，48项集成仍未执行。
 
 - **金十登录校验修复已上线（2026-12-10）**：官方 SDK 缺失、请求拒绝/失败、30秒超时、页面执行错误分别显示，不再全部冒充未登录。只把 SDK 认证成功作为放行依据；明确的未登录/过期提示才打开官网扫码框，其他异常保留同页等待，管理员可显式再次验证，不自动刷新/跳转或重试。管理员浏览器状态仅新增白名单 `login_check`，不返回原始错误、用户资料或认证数据。新部署代码在正式同一 Profile 上实测返回 `authenticated`，证明登录已保存；原会话错误已被旧代码吞掉，无法追溯其具体原因。部署前无活动任务，locked/Ruff/**114普通测试**/离线Alembic、前端frozen/lint/**99测试**/类型检查/build通过，API/worker与公网资源一致性检查通过；缺显式测试连接，未重跑数据库/Redis/VNC集成。诊断任务已明确结束，不伪造正常登录任务成功；来源的人工恢复标记仍须通过正常登录任务显式验证清除。金十回补超时仍是独立问题，本次不自动重新采集。
 - **金十手动登录会话保留修复已上线（2026-12-10）**：已有登录不再立即结束任务，仍进入最长15分钟的人工等待；只有管理员点击“撤销输入并验证恢复”且认证成功后才正常结束，超时/取消/租约失效仍退出。未登录仍打开官网扫码框。部署前无活动任务，使用既有 `./start.sh` 仅切换API/worker；locked/Ruff/100普通测试、离线Alembic、前端frozen/lint/92测试/类型检查/build通过。公网首页/ready/月历/RSS及1440/390登录保护通过；未创建正式登录任务或请求新闻/AI，缺显式测试连接未重跑数据库/Redis/VNC集成。此修复不代表金十回补超时已经解决。
@@ -18,14 +26,18 @@
 - 已有真实管理员认证、六张无外键表、独立 worker、两份 SKILL、最小公开阅读与管理入口。
 - 已接入三来源适配器、显式增量/历史/待补全文任务、任务取消、同源排斥、租约 fencing、新闻版本幂等及原子分页断点。每批最多三页，未达时间边界时原子生成后继任务；详情补抓每次最多 20 条。另提供固定首页最多 3 篇的 `sample` 抽样，不推进任何扫描断点、不生成后继，也不代表列表覆盖。
 - **浏览器原生网络已上线**：取消浏览器全部 HTTP/WebSocket 网络拦截与逐资源节流，使用 Chromium 原生加载与缓存。仅 HTTP 采集仍保留连续窗口、最短间隔、429 冷却及故障失败关闭，详见下节。登录 POST 不自动重试。
-- 金十使用同一 persistent Playwright 浏览器 + Xvfb + x11vnc + 鉴权 WebSocket + noVNC。官网真实 APP 扫码框已生成；2026-12-09 正式登录任务经官方 SDK 强刷认证成功，并验证保留 Profile 可复用登录。**会员权益与会员全文仍未验收**，不把预览当全文。
+- 金十登录使用独占的 persistent Playwright Profile + Xvfb + x11vnc + 鉴权 WebSocket + noVNC；HTTP 采集链路不使用该 Profile。官网真实 APP 扫码框已生成；2026-12-09 正式登录任务经官方 SDK 强刷认证成功，并验证保留 Profile 可复用登录。**会员权益与会员全文仍未验收**，不把预览当全文。旧 Profile 不自动导出凭据，需管理员显式创建登录任务。
 - 三期公开月历可选日/切月，展示当日分析分页和日报入口；分析/日报阅读页分别呈现事实、影响、不确定性与逐条引用，支持手机布局及独立故障重试。阅读日期/页码保存在 URL 查询中，快速切换拒绝旧响应覆盖。
-- 提供分析与日报两份 RSS 2.0，每份最多100条当前已发布结果，稳定 GUID、绝对站内阅读链接与 XML/HTML 双层文本转义；修订替换同一新闻/日期的条目，不输出原始新闻或内部元数据。
+- 提供分析与日报两份 RSS 2.0，每份最多100条当前已发布结果，稳定 GUID、绝对站内阅读链接与 XML/HTML 双层文本转义；修订替换同一新闻/日期的条目，不输出原始新闻或内部元数据。分析订阅在数据库查询中限取最新100条有效当前结果，不先读取全历史或生成全历史 ID 参数列表。
 - 第四阶段 AI 配置/请求与管理页已完成本地隔离验证并部署到线上，首次四期构建为 **20261209T084348Z-1d5c0c56**（历史）。当时后端全量 **80 passed / 5 skipped**，前端 **64 tests** 及 lint/type/build 通过；不作为本轮 Stitch 集成验收。**当前两条 AI 链路均未启用；`AI_MASTER_KEY` 现已设置、格式校验通过，并重启 API/worker 加载，可在管理页保存上游 Key。尚未请求真实 SUB2API 或处理正式新闻。** Qwen 3.5 2B 量化模型仅允许 Chat + off，必须由探测响应证明 `reasoning_tokens=0` 才能启用；本地 mock 通过不代表真实模型能力。
 
 ### 浏览器原生网络与 HTTP 限流（2026-12-10，首次部署记录）
 
 按用户明确要求，`backend/app/crawling/browser.py` 不再注册 HTTP/WebSocket 路由，也不禁用 Service Worker。页面、JS/CSS、图片、字体、接口、重定向和 WebSocket 均由 Chromium 原生处理，缓存遵循浏览器及上游响应规则；已移除先前的 `static_cache.py` 应用层缓存，不再手工取源或替换响应。
+
+**2026-12-11 金十采集范围调整（已部署）**：按用户要求只采免费新闻，VIP/PLUS（含 elite_vip/super_vip，以及 `access.products` 指明的付费产品）不采正文。列表已有付费标记时跳过正文请求；详情才识别为付费则仅记排除标记，不保存本次正文。保留最小列表元数据用于时间覆盖，避免全付费列表页被误判为空页；既有记录及已保存正文不删除，旧 `products` 标记也会直接排除。明确付费内容不再补抓、不入 AI/管理新闻列表/公开分析/RSS，也不计入日报正文缺口、受限计数或输入快照；未知受限、免费正文缺失和来源覆盖不全仍会阻止日报发布。回补起点仍是 **2026-11-01 00:00（UTC+8）**，不会因跳过付费条目而改变。
+
+**2026-12-11 浏览器边界强化（已部署）**：所有 `BrowserRuntime` 调用仅传独立 `lease_guard` 回调，不再持有 HTTP 来源限流器；金十人工登录任务不再创建 `SourceLimiter`。此前浏览器虽然不扣额度，但租约校验仍借用 `limiter.guard`；现在租约与请求限流彻底分离。扫码框、SDK 验证、Token 导出和其他 Playwright 页面均不读取来源额度/最短间隔/冷却；HTTP 采集 API 的请求、跳转和安全重试仍按原规则限流。管理员认证防暴力限制、浏览器权限和任务租约保持有效，不能取消上游官网自身限制。本项首次本地验证后端192普通测试、前端106测试及静态检查/构建通过；随后与仅采免费规则一起部署，流水线后端209普通测试、前端106测试通过。49项集成缺显式专库连接未执行，浏览器解耦首次上线构建为 `20261211T041653Z-48c71d37`，后续worker清理修复已升级至上方当前构建。
 
 **浏览器不再逐资源执行来源域名检查、Redis 计额、最短间隔或共享 429 冷却，也不阻断媒体/字体/图片。** 任务操作边界仍核对租约与心跳，不可信详情 URL 仍在导航入口检查；保留管理员认证、Profile 0700/独占、同页暂停/人工接管/先撤权再恢复、断线不自动恢复与数据提交 fencing。原生网络也意味着页面脚本可以建立网络连接（包括本机连接），不再承诺原先的逐请求网络隔离。上游登录、限流及付费权益仍须遵守。
 
@@ -64,7 +76,7 @@
 | --- | --- | --- |
 | 华尔街见闻 | 公开 information-flow API 两页与一篇 SSR 正文 | 付费文章标记 restricted，不提取预览冒充全文；全历史尚未跑完 |
 | 财联社 | 官方页面正常 JS 列表/加载更多两页与一篇 SSR 正文 | 不逆向签名；使用 Playwright 官方页面，允许其实际依赖 `cdnjs.cls.cn` |
-| 金十头条 | 两页列表、一篇公开正文及正式3篇正文抽样；官网 APP 二维码、正式 SDK 认证及 Profile 登录复用通过 | 会员 products/more 权益未验收，保守 restricted；不等于全历史覆盖 |
+| 金十头条 | 两页列表、一篇公开正文及正式3篇正文抽样；官网 APP 二维码、正式 SDK 认证及 Profile 登录复用通过 | 当前本地规则仅采免费内容、VIP/PLUS排除；列表覆盖与免费正文齐备分别验证，不等于全历史覆盖 |
 
 早期真实来源探测在隔离环境运行；随后经授权的正式小批抽样已保存9篇原始新闻，最新结果见 `MEMORY.md`。不能用少量样本或单张二维码替代三来源完整验收。
 
@@ -74,7 +86,9 @@
 
 ```text
 backend/app/main.py          API 工厂；不自动迁移、调度或开浏览器
-backend/app/crawling/        transport/适配器/浏览器/存储/任务处理器
+backend/app/crawling/        HTTP transport/适配器/浏览器登录/存储/任务处理器
+backend/app/crawling/jin10.py      金十官网 API 客户端；不启动采集浏览器
+backend/app/crawling/jin10_auth.py 金十 Token 加密、代次失效和状态白名单
 backend/app/api/crawling.py  采集操作、一次性票据与固定 VNC 桥接
 backend/app/services/        认证、PG 队列、公开读取、RSS、日报完整性门
 backend/app/db/              六表模型与异步资源
@@ -127,12 +141,13 @@ uv run playwright install chromium
 
 | 配置 | 要求 |
 | --- | --- |
-| `DATABASE_URL` | `postgresql+asyncpg://.../newslens`，测试只用 `/newslens_test` |
+| `DATABASE_URL` | `postgresql+asyncpg://.../newslens`，测试只用 `/newslens_test`；应用与在线 Alembic 共用专库校验，禁止 query `database=` 覆盖目标库 |
+| `TRUSTED_PROXY_IP` | 默认不设置；仅允许 `127.0.0.1` 或 `::1`。仅当可信回环 Nginx 覆写 `X-NewsLens-Client-IP` 时显式设置，按真实访客限流；其他 peer 与普通 XFF 一律不信任 |
 | `REDIS_URL` | 仅 DB14（包括查询参数 db）；业务键前缀 `newslens:` |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD_HASH` | 单管理员，无默认密码，标准库 scrypt |
 | `PUBLIC_BASE_URL` | 默认 `http://127.0.0.1:15041`；必须与浏览器实际 Origin 一致，部署时显式修改 |
 | `BROWSER_PROFILE_DIR` | 默认 `../var/browser/jin10`；目录 0700，flock 独占；生产 Profile 退出不删除 |
-| `AI_MASTER_KEY` | 可选的 Base64 32 字节 AES-GCM 主密钥；启用 AI 前必须配置，丢失后已加密 Key 无法恢复 |
+| `AI_MASTER_KEY` | 可选的 Base64 32 字节 AES-GCM 主密钥；启用 AI 或金十登录导出前必须配置，丢失后已加密 Key/Token 无法恢复；匿名采集不要求 |
 
 `/docker/dev` 是共享服务。应用不会创建库、读共享凭据、启停共享服务或自动迁移。在线迁移另需授权；操作者安全注入显式 `DATABASE_URL` 后才手动运行 `uv run alembic upgrade head`，Alembic 不自动加载 `.env`。不 `source .env`、不将凭据放 shell 历史、不重置不明已有库。
 
@@ -153,7 +168,9 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-默认访问 `http://127.0.0.1:15041`；Vite 开发/预览只监听回环，端口占用报错，不自动换端口。可在忽略的 `web/.env.development.local` 覆盖 `VITE_PROXY_TARGET`。`VITE_*` 不放密钥。生产需另行配置 HTTPS、同源 API 与 WebSocket 反代，不能直接开放 VNC、CDP、PG 或 Redis。后端使用 `--no-proxy-headers`，不信任客户端 X-Forwarded-For。
+默认访问 `http://127.0.0.1:15041`；Vite 开发/预览只监听回环，端口占用报错，不自动换端口。可在忽略的 `web/.env.development.local` 覆盖 `VITE_PROXY_TARGET`。`VITE_*` 不放密钥。生产需另行配置 HTTPS、同源 API 与 WebSocket 反代，不能直接开放 VNC、CDP、PG 或 Redis。后端始终使用 `--no-proxy-headers`，默认只按 ASGI peer 限流，不信任客户端 X-Forwarded-For。
+
+若部署在本站 Nginx 后，需配套使用模板中的 `proxy_set_header X-NewsLens-Client-IP $remote_addr`（覆写而非追加），并在后端显式设置 `TRUSTED_PROXY_IP=127.0.0.1`，才会按访客 IP 而非统一回环地址限流。可信 peer 缺失、重复或非法专用 IP 头返回400；非可信 peer 的同名头被忽略。不能在任何可由外部直达、未覆写该头的代理前启用此设置。验证码为 PNG 像素，不包含可直接解码的答案文本，答案摘要仍只存 Redis。代理模板同时将 API `proxy_read_timeout` 设为200秒；AI模型列表全部分页和配置测试共用后端180秒预算，前端190秒。**本次只修改模板和代码，未修改正式 `.env`、安装 Nginx 配置或 reload；上述配置启用需单独部署授权。**
 
 ## 生产部署与维护
 
@@ -167,7 +184,7 @@ cd /srv/NewsLens
 ```
 
 - `start.sh/stop.sh/status.sh` 可在任意 cwd 调用。`start.sh` 必须有对应 systemd 权限；当前沿用 root 身份，没有创建专用账号。只管理 `newslens-api.service` 和 `newslens-worker.service`，不会启动/停止共享 PostgreSQL、Redis 或其他项目。
-- `runtime/builds/<UTC时间-随机ID>/`：锁定依赖的独立后端 venv、两份 SKILL、构建前端与 `build.json`；`runtime/current` 原子切换。根目录没有 Git，记录 `git_sha=null`、本地未提交构建和产物 SHA256，不伪造版本号。旧构建保留，不自动删除。
+- `runtime/builds/<UTC时间-随机ID>/`：锁定依赖的独立后端 venv、两份 SKILL、构建前端与 `build.json`；`runtime/current` 原子切换。`build.json` 记录 `git_sha=null`、本地工作区构建和产物 SHA256；当前部署脚本不绑定 Git 提交，不把构建冒充已提交版本。旧构建保留，不自动删除。
 - `backend/.env` 保持 0600、不复制秘密；候选 `.env` 仅链接原文件。当前 `PUBLIC_BASE_URL=https://news.134333.xyz`；systemd 强制 Profile 到 `/srv/NewsLens/var/browser/jin10`。配置、Profile 和业务库不随构建切换。不要把开发环境 Origin 写回正在运行的正式配置。
 - 切换前执行配置/PG/Redis/迁移版本只读检查、后端静态/普通单测/离线 SQL、前端 frozen install/lint/test/build。失败不停止旧实例；切换失败/中断尝试恢复旧产物、unit 和原启用/运行状态，并报告结果。**不自动回滚数据库或配置**。SIGTERM 等待 worker 浏览器清理。
 - unit 的 `ExecStart/ExecStop` 使用 `--systemd api|worker` 前台模式，不再次构建、取部署锁或调用 systemctl。由 systemd 开机启动/故障重启；隔离临时目录、只允许项目 `var/` 持久写入。Nginx 仅需遍历构建父目录/读取静态目录，不获得 `.env`、后端或 Profile 的读取权限。
@@ -178,16 +195,20 @@ cd /srv/NewsLens
 
 ## 管理操作与 API
 
-进入 `/admin` 需真实管理员登录。保存带时区的回补起点只更新设置并在变化时重置扫描断点，不删新闻、不自动入队；随后显式启动来源增量或历史任务。相同来源/任务类型的活跃提交去重，不同任务共享来源排斥锁。失败不自动无限重建；可显式补抓 pending 全文，restricted 不绕权限。
+进入 `/admin` 需真实管理员登录。保存带时区的回补起点只更新设置并在变化时重置扫描断点，不删新闻、不自动入队；随后显式启动来源增量或历史任务。相同来源/任务类型的活跃提交去重；同源采集仍串行，仅金十登录与 HTTP 采集可并行。失败不自动无限重建；可显式补抓 pending 全文，金十 restricted 仅对未明确付费的内容在凭据 generation 变化后再次尝试，每次仍最多20篇；VIP/PLUS不补抓，不绕权限。
 
-金十：创建登录任务 → 启动独立 worker → 打开弹窗、连接只读画面 → 未登录时用金十 APP 扫官网二维码 → 点击“撤销输入并验证恢复”。**已有登录也会保留同一手动会话，直到显式验证结束或15分钟等待到期，不再检测已登录就立即退出。**如需操作官网控件，先请求暂停，收到 worker `paused` 确认后才能连交互画面。恢复先撤权，再使用当前页面的官方 SDK 强制刷新检查认证，不重新加载整站或新建浏览器；弹窗明确显示认证成功、未登录、SDK不可用、请求失败、30秒超时或页面不可用。校验异常不能认定未登录，不自动刷新、跳转或重试；同页排查后可显式再次验证。验证成功后结束本次登录任务并关闭会话。关闭弹窗或断线不会结束任务，也不自动恢复采集；人工等待限15分钟，过期后新自动任务不能重开浏览器，须显式新建登录任务恢复。无人扫码且无有效登录不返回认证成功。会员内容仍须独立验证权益与全文契约。
+金十：先运行独立 worker，再创建登录任务 → 打开弹窗、连接只读画面 → 未登录时用金十 APP 扫官网二维码 → 点击“撤销输入并验证恢复”，完成登录校验并保存采集凭据。**已有登录也会保留同一手动会话，直到显式验证结束或15分钟等待到期，不再检测已登录就立即退出；无需退出或重新扫码。**如需操作官网控件，先请求暂停，收到 worker `paused` 确认后才能连交互画面。恢复先撤权，再在同页由官方 SDK 强刷；异常仍显示类别并等待，不自动导航、刷新或重试。SDK 成功后只导出适用于官网的 `x-token`，按 Job → SourceState → AppSetting 短事务保存密文；导出/保存失败、取消或失租不能报告登录任务成功，且不覆盖有效旧凭据。成功保存后关闭会话；关闭弹窗/断线不结束任务、不自动恢复操作。人工等待过期不自动重建浏览器，也不阻止匿名公开采集。
+
+来源页分别显示“官网登录会话”和“HTTP 采集凭据”。凭据状态为 `missing/available/expired/unavailable`；缺主密钥或解密失败明确不可用但允许匿名采集。必须配置 `AI_MASTER_KEY` 才能创建登录任务，不自动生成或替换。仅明确401对实际使用的 generation 作废并最多匿名读取一次，旧请求不能作废新凭据；403、产品不足、429不套用匿名降级。`available` 只说明 SDK 验证及密文保存成功，不证明 Token API 或会员权益已验收。Token 不返回页面、不进入任务/raw/日志，只发往 `https://reference-api.jin10.com`；跨 origin 跳转剥离，HTTP 使用独立 `DummyCookieJar`。
+
+采集直接调用官网列表 `reference?nav_bar_id=28&page_size=20&page={n}` 和正文 `reference/getOne?id={id}&type=news`；每个实际请求、重试和跳转都经过来源限流与租约检查。只把免费内容中明确 `more=false` 且非空完整正文标记 ready；VIP/PLUS付费正文不采，即便已保存 Token 也跳过。字段变化、历史缺口、空页或重复页明确失败，不切换浏览器或冒充历史覆盖。新增 checkpoint 标记 `adapter_version=jin10_api_v1`；旧未完成断点首次执行从 API 第1页重扫，保留 high_water 与已完成 coverage_ranges；旧完成回补、历史任务及已有数据不重建。
 
 JSON 业务响应 `{code,data,message}`，成功 `code=0`，故障为真实 HTTP 状态；分页 `{items,total,page,page_size}`，最多 100/页。RSS 成功直接返回 `application/rss+xml`，不套 JSON。路由前缀 `/api/v1`：
 
 | 路由 | 权限/说明 |
 | --- | --- |
 | `GET /health/live`、`GET /health/ready` | 匿名；PG/Redis/迁移版本故障 503 |
-| `GET /auth/captcha` | `{captcha_id,image}`，SVG，120 秒且 GETDEL 单次使用 |
+| `GET /auth/captcha` | `{captcha_id,image}`，PNG，120 秒且 GETDEL 单次使用 |
 | `POST /auth/login` | `{username,password,captcha_id,code}` → `{token}` |
 | `POST /auth/logout`、`GET /users/me` | 服务端注销/管理员身份 |
 | `GET /admin/status`、`GET /admin/sources` | 独立AI可用/已配置/已测试/已启用状态、主密钥格式就绪、worker心跳、真实来源数量及断点；不把 adapter_ready 当完整覆盖 |
@@ -207,7 +228,8 @@ JSON 业务响应 `{code,data,message}`，成功 `code=0`，故障为真实 HTTP
 | `GET /admin/skills/{purpose}/versions/{revision}`、`GET /admin/skills/{purpose}/diff` | 单版本正文、from_revision/to_revision纯文本对比 |
 | `POST /admin/skills/{purpose}/versions`、`POST /admin/skills/{purpose}/rollback` | 带非空change_note和expected_revision；保存/回滚创建新版本，并发冲突409 |
 | `DELETE /admin/skills/{purpose}/versions/{revision}` | 逻辑删除非当前/非内置版本，不删任务快照 |
-| `POST /admin/browser/jin10/start` | 创建或返回活跃登录任务 |
+| `GET /admin/sources/jin10/auth` | 管理员；仅凭据四状态、saved_at/verified_at及固定错误码，不返密文、Token、generation或账号 |
+| `POST /admin/browser/jin10/start` | 检查主密钥后创建或返回活跃登录任务，SDK+密文保存成功才完成 |
 | `GET /admin/browser/jin10` | 有效租约内的会话 ID/状态，不返回 Profile/Cookie |
 | `POST /admin/browser/jin10/command` | `{session_id,action: takeover/release/resume}` |
 | `POST /admin/browser/jin10/ticket` | `{session_id,mode: view/control}`，30 秒一次性票据 |
@@ -224,9 +246,10 @@ JSON 业务响应 `{code,data,message}`，成功 `code=0`，故障为真实 HTTP
 ## 时间、队列与日报
 
 - TIMESTAMPTZ；按 Asia/Shanghai 发布时间归日；默认回补 `2026-11-01T00:00:00+08:00`。完整页均到达时间下界才标记列表覆盖；空页、重复游标、RSS 结束不冒充覆盖。
-- PG jobs 唯一队列；短事务 SKIP LOCKED/同源 advisory lock，60 秒租约、15 秒心跳，owner+代次+有效期保护所有数据、断点、进度和终态提交；网络不占数据库事务。实时 10、日报/登录 20、历史 100 优先级。SIGTERM 取消当前处理并等待浏览器/子进程清理。
+- PG jobs 唯一队列；短事务 SKIP LOCKED/同源 advisory lock，60 秒租约、15 秒心跳，owner+代次+有效期保护所有数据、断点、进度和终态提交；网络不占数据库事务。实时 10、日报/登录 20、历史 100 优先级。worker 的 general/login 各1槽，领取前按 kind 过滤，仅金十登录与采集放开互斥；`--once` 总体最多执行一个任务。SIGTERM 或任一通道基础设施异常取消并等待两槽及浏览器/子进程清理。
 - 状态 `queued/running/waiting_human/succeeded/failed/cancelled`；采集任务不叠加任务层重试，HTTP 仅安全 GET 最多三次。AI 失败不自动重试，管理员只能显式重试；已入队 AI 任务固定配置与 SKILL 快照。
-- 实时分析只处理已启用配置后取得全文的新新闻；管理员也可明确选择已有全文入队，每批最多100篇。任务固定配置与 SKILL 快照，停用或修改配置不改变已入队任务；失败任务不自动重试。
+- 实时分析只处理已启用配置后取得全文的新新闻；管理员也可明确选择已有全文入队，每批最多100篇。任务固定配置与 SKILL 快照，停用或修改配置不改变已入队任务；失败任务不自动重试。自动调度在取最老100篇之前排除相同新闻版本/配置/SKILL已尝试的任务（不论状态）；日报旧快照任务同样不消耗每轮8份新任务预算，不因日期转成历史而自动重试。
+- 列表覆盖证明累计保存到既有 checkpoint 的 `coverage_ranges`，仅合并已完成且重叠/相接的区间；未完成、错误扫描不新增证明，不跨时间缺口。兼容旧完整断点，增量重扫保留既有完成区间；日报允许增量与回补区间联合覆盖完整一天，不再要求单次采集覆盖全天。此调整不补造已经丢失的旧覆盖证明，必要时须管理员显式重新采集。
 - 每来源起点独立，设置不触发定时采集。每日 worker 从启用来源的最早回补日开始，在 Asia/Shanghai 08:00 后检查到期日期；全关来源时完整性不成立。日报仅在所有启用来源覆盖、详情完整、逐条分析齐备且引用覆盖固定输入快照时发布；按稳定批次分层归纳，不截断单项或静默丢输入，快照变化时拒绝发布。AI Master Key 未设置或未通过配置测试时不能保存/启用。
 
 ## SKILL 与分析版本
@@ -237,7 +260,13 @@ JSON 业务响应 `{code,data,message}`，成功 `code=0`，故障为真实 HTTP
 
 ## 验证
 
-当前实际检查：locked sync、Ruff check/format、**73普通测试通过**、离线Alembic仍7表且无FK/DROP/TRUNCATE。2026-12-10操作者另行明确授权只读 `backend/.env`，复用账号在内存派生既有 `newslens_test` 与 Redis DB14 连接，仅传给测试子进程；连接只读预检通过，未建库或更改凭据。先运行 `uv run pytest -q tests/integration/test_admin_features.py -m integration --maxfail=1`：**4 passed (1.39s)**；再运行 `uv run pytest -q -m integration`：**37 passed / 5 skipped / 73 deselected (14.38s)**，5 skip仅为未启用的可选真实外站用例。覆盖新增SKILL并发版本与不可变快照、来源设置事务冲突、新闻/任务SQL投影和日报完整性等；测试前后随机schema与Redis测试键集合一致，新增残留均0。没有真实上游请求、正式库写入或服务重启，无需代码修复或再次部署。前端 frozen install/lint、**80 tests（7 files）**、vue-tsc/build（1801模块）通过，仅既有 `@vueuse/core` PURE 警告；字号与受控浏览器验证见上节。
+最新修复与部署实际检查（2026-12-10）：金十专测 **40 passed**；`./start.sh` 重跑 locked/Ruff/format（78文件）、后端 **189 passed / 48 deselected (5.37s)**、前端 frozen/lint/**106 tests（7 files）**/vue-tsc/build1804通过，仅既有 PURE 警告。另核对离线Alembic七表无FK/破坏语句、部署替身 **5 passed**、shell语法、渲染unit的 `systemd-analyze verify` 和差异空白检查。候选 `20261210T160302Z-685bdc67` 的 SHA256 为 `9d01e21e917e19aa373dfe0d81ab7e86cb5c34f00bad2e0aff9707a7149a908c`；真实上线健康及无业务任务触发结果见当前状态。以下本地检查为上线前历史，**48项集成仍因缺显式连接未执行，正式 Token/会员/回补未验**。
+
+前序金十解耦重构实际检查（2026-12-10，当时本地未部署）：后端 `uv sync --locked`、Ruff check/format（78文件）、`uv run pytest -q -m 'not integration'` **179 passed / 48 deselected (5.44s)**；离线Alembic仍七表，无FK/DROP/TRUNCATE。前端 frozen install、lint、**106 tests（7 files）**、vue-tsc/build（1804模块）通过，仅既有 `@vueuse/core` PURE 警告。部署隔离替身 **5 passed**，shell语法和差异空白检查通过。普通测试新增API解析/权限、AES-GCM/代次/失租、跨origin剥离及限流、HTTP不启动浏览器、空页/重复页/旧断点和worker真实人工等待双槽清理、前端四状态/旧响应隔离等回归。集成测试 **48项仅收集通过，未执行**：缺操作者显式测试PG/Redis连接，不从正式配置派生；真实数据库领取互斥/续页/受限重试和真实账号API/会员权益仍待获授权环境验收。此前仅匿名少量API结构探查证实两页与公开/预览正文契约，不等于正式回补成功。
+
+前序全功能审查修复实际检查（2026-12-10，当时本地未部署）：后端 `uv sync --locked`、Ruff check/format（72文件）、`uv run pytest -q -m 'not integration'` **135 passed / 45 deselected (5.20s)**；Alembic离线SQL七表，无FK/DROP/TRUNCATE。前端 frozen install、lint、**100 tests（7 files）**、vue-tsc/build（1804模块）通过，仅既有 `@vueuse/core` PURE 警告。`python3 -B deploy/test_deployment.py -v` **5 passed**、三个shell脚本语法与 `git diff --check` 通过。缺少显式两项 `NEWSLENS_TEST_*` 连接，未运行PG/Redis/VNC集成，未派生生产凭据；新增100条既有任务与8个失败日报快照的真实数据库回归源码不等于已验收。普通测试覆盖SQL过滤/限量、连续覆盖与缺口、网络错误不丢旧覆盖、验证码PNG结构、代理信任及分访客限流、Alembic拒绝越界、AI总预算和hash链接交互。
+
+较早阶段历史检查：locked sync、Ruff check/format、**73普通测试通过**、离线Alembic仍7表且无FK/DROP/TRUNCATE。2026-12-10操作者另行明确授权只读 `backend/.env`，复用账号在内存派生既有 `newslens_test` 与 Redis DB14 连接，仅传给测试子进程；连接只读预检通过，未建库或更改凭据。先运行 `uv run pytest -q tests/integration/test_admin_features.py -m integration --maxfail=1`：**4 passed (1.39s)**；再运行 `uv run pytest -q -m integration`：**37 passed / 5 skipped / 73 deselected (14.38s)**，5 skip仅为未启用的可选真实外站用例。覆盖新增SKILL并发版本与不可变快照、来源设置事务冲突、新闻/任务SQL投影和日报完整性等；测试前后随机schema与Redis测试键集合一致，新增残留均0。没有真实上游请求、正式库写入或服务重启，无需代码修复或再次部署。前端 frozen install/lint、**80 tests（7 files）**、vue-tsc/build（1801模块）通过，仅既有 `@vueuse/core` PURE 警告；字号与受控浏览器验证见上节。
 
 第四阶段历史本地实际检查：后端 `uv sync --locked`、Ruff check/format、普通测试 **47 passed**；显式隔离 `newslens_test` + Redis DB14 全量 **80 passed / 5 skipped (13.64s)**，5 skipped 仅为未启用的可选外站 live 测试。前端 `pnpm install --frozen-lockfile`、lint、**64 tests**、vue-tsc/build（1768模块）通过；仅有既有 `@vueuse/core` PURE 注释位置警告。离线 Alembic SQL 7 张表、无外键或破坏性语句。测试连接从已授权配置在内存派生，仅传测试进程；这些隔离检查不包含在线迁移或真实 AI 请求。此后四期已部署，实际部署与公网检查结果见本文首节及 `MEMORY.md`。
 

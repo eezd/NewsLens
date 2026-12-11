@@ -1,8 +1,11 @@
 from pathlib import Path
+from typing import Literal
 from urllib.parse import parse_qs, urlsplit
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.core.database import validate_database_url
 
 
 class Settings(BaseSettings):
@@ -15,13 +18,12 @@ class Settings(BaseSettings):
     public_base_url: str = "http://127.0.0.1:15041"
     browser_profile_dir: Path = Path("../var/browser/jin10")
     ai_master_key: SecretStr | None = None
+    trusted_proxy_ip: Literal["127.0.0.1", "::1"] | None = None
 
     @field_validator("database_url")
     @classmethod
     def postgres_only(cls, value: SecretStr) -> SecretStr:
-        url = urlsplit(value.get_secret_value())
-        if url.scheme != "postgresql+asyncpg" or url.path not in ("/newslens", "/newslens_test"):
-            raise ValueError("DATABASE_URL 必须使用 postgresql+asyncpg 和专用 newslens 库")
+        validate_database_url(value.get_secret_value())
         return value
 
     @field_validator("redis_url")

@@ -1,5 +1,6 @@
 import logging
 from datetime import date
+from ipaddress import ip_address
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -55,8 +56,18 @@ Database = Annotated[object, Depends(database)]
 
 
 def client_address(request: Request) -> str:
-    # 仅依赖 ASGI peer；运行命令禁用 Uvicorn 的隐式代理头解释。
-    return request.client.host if request.client else "unknown"
+    peer = request.client.host if request.client else "unknown"
+    # 仅显式启用的回环代理可提供专用单 IP 头，绝不解析任意 XFF 链。
+    trusted = resources(request).settings.trusted_proxy_ip
+    if trusted is not None and peer == trusted:
+        values = request.headers.getlist("x-newslens-client-ip")
+        if len(values) != 1:
+            raise ApiError(400, "可信代理缺少唯一客户端地址")
+        try:
+            return str(ip_address(values[0]))
+        except ValueError:
+            raise ApiError(400, "可信代理客户端地址无效") from None
+    return peer
 
 
 @router.get("/health/live")

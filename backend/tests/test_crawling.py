@@ -16,6 +16,7 @@ from app.crawling.adapters import (
     WallstreetAdapter,
 )
 from app.crawling.browser import BrowserRuntime
+from app.crawling.jin10_auth import Credential
 from app.crawling.transport import HOSTS, HttpTransport, SourceLimiter, allowed_url, retry_after
 
 
@@ -118,14 +119,26 @@ async def test_public_source_filter_rejects_removed_source(client):
 
 
 async def test_jin10_does_not_publish_unverified_entitlement():
-    browser = SimpleNamespace(
-        jin10_detail=AsyncMock(
-            return_value={"id": 12, "access": {"products": [1]}, "content": "Preview"}
+    client = SimpleNamespace(
+        detail=AsyncMock(
+            return_value=(
+                {
+                    "id": 12,
+                    "type": "news",
+                    "title": "标题",
+                    "display_datetime": "2026-12-10 12:00:00",
+                    "access": {"has_products": True, "products": ["vip"]},
+                    "more": True,
+                    "content": "Preview",
+                },
+                Credential(),
+            )
         )
     )
-    item = await Jin10Adapter().detail(None, browser, article())
+    item = await Jin10Adapter(client).detail(None, None, article())
     assert item.status == "restricted" and item.body is None
-    assert item.error == "ENTITLEMENT_UNVERIFIED"
+    assert item.error == "PAID_CONTENT_EXCLUDED"
+    assert item.raw["products_required"] is True
 
 
 async def test_cls_login_or_changed_page_is_not_empty_success():
@@ -137,18 +150,15 @@ async def test_cls_login_or_changed_page_is_not_empty_success():
 async def test_browser_lease_failure_prevents_navigation():
     from app.crawling.transport import CrawlError
 
-    limiter = SimpleNamespace(
-        guard=AsyncMock(side_effect=CrawlError("LEASE_LOST")),
-        acquire=AsyncMock(),
-        cooldown=AsyncMock(),
+    lease_guard = AsyncMock(side_effect=CrawlError("LEASE_LOST"))
+    browser = BrowserRuntime(
+        SimpleNamespace(prefix="newslens:test:"), "jin10", lease_guard, None, None
     )
-    browser = BrowserRuntime(SimpleNamespace(prefix="newslens:test:"), "jin10", limiter, None, None)
     browser.page = SimpleNamespace(goto=AsyncMock())
     with pytest.raises(CrawlError, match="LEASE_LOST"):
-        await browser.jin10_listing(1)
+        await browser.open_login_page()
     browser.page.goto.assert_not_awaited()
-    limiter.acquire.assert_not_awaited()
-    limiter.cooldown.assert_not_awaited()
+    lease_guard.assert_awaited_once()
 
 
 @pytest.mark.parametrize("authenticated", [True, False])

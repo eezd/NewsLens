@@ -66,7 +66,7 @@ async def rss_document(session, base_url: str, kind: str) -> bytes:
             node(item, "pubDate", format_datetime(report.published_at))
             node(item, "description", escape(description))
     else:
-        for analysis, article in (await current_analyses(session))[:100]:
+        for analysis, article in await current_analyses(session, limit=100):
             dto = analysis_dto(analysis, article)
             result = dto["result"]
             description = "\n\n".join(

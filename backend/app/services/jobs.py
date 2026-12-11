@@ -1,6 +1,7 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import Literal
 from uuid import UUID
 
 from pydantic import TypeAdapter
@@ -19,7 +20,7 @@ from app.api.schemas import (
     CrawlSamplePayload,
 )
 from app.core.time import utcnow
-from app.db.models import Job, SourceState
+from app.db.models import AppSetting, Job, SourceState
 
 PAYLOAD_ADAPTERS = {
     "browser_login": TypeAdapter(BrowserLoginPayload),
@@ -82,7 +83,11 @@ class JobQueue:
         async with self.sessions.begin() as transaction:
             return await persist(transaction)
 
-    async def claim(self, owner_id: str) -> Lease | None:
+    async def claim(
+        self, owner_id: str, *, lane: Literal["all", "general", "login"] = "all"
+    ) -> Lease | None:
+        if lane not in ("all", "general", "login"):
+            raise ValueError("INVALID_WORKER_LANE")
         now = utcnow()
         async with self.sessions.begin() as session:
             active = aliased(Job)
@@ -91,6 +96,34 @@ class JobQueue:
                 .where(
                     active.id != Job.id,
                     active.payload["source"].astext == Job.payload["source"].astext,
+                    # 仅金十登录与 HTTP 采集放开互斥；其它同源组合仍串行。
+                    ~and_(
+                        Job.payload["source"].astext == "jin10",
+                        or_(
+                            and_(
+                                Job.kind == "browser_login",
+                                active.kind.in_(
+                                    [
+                                        "crawl_sample",
+                                        "crawl_incremental",
+                                        "crawl_backfill",
+                                        "crawl_details",
+                                    ]
+                                ),
+                            ),
+                            and_(
+                                active.kind == "browser_login",
+                                Job.kind.in_(
+                                    [
+                                        "crawl_sample",
+                                        "crawl_incremental",
+                                        "crawl_backfill",
+                                        "crawl_details",
+                                    ]
+                                ),
+                            ),
+                        ),
+                    ),
                     active.status.in_(["running", "waiting_human"]),
                     # 过期人工等待必须先处理；不能让已排队任务抢先打开同一浏览器。
                     or_(active.lease_expires_at > now, active.status == "waiting_human"),
@@ -114,6 +147,10 @@ class JobQueue:
                 .with_for_update(skip_locked=True)
                 .limit(1)
             )
+            if lane != "all":
+                candidates = candidates.where(
+                    Job.kind == "browser_login" if lane == "login" else Job.kind != "browser_login"
+                )
             job = (await session.execute(candidates)).scalar_one_or_none()
             if job is None:
                 return None
@@ -140,14 +177,14 @@ class JobQueue:
                 or job.attempts >= job.max_attempts
             ):
                 if job.status == "waiting_human" and source == "jin10":
-                    await session.execute(
-                        update(SourceState)
-                        .where(SourceState.source == source)
-                        .values(
-                            login_state="manual_recovery_required",
-                            last_error="HUMAN_WAIT_EXPIRED",
-                        )
+                    state = await session.scalar(
+                        select(SourceState).where(SourceState.source == source).with_for_update()
                     )
+                    auth = await session.get(AppSetting, "crawl:auth:jin10")
+                    if state:
+                        state.last_error = "HUMAN_WAIT_EXPIRED"
+                        if not auth or auth.value.get("state") != "available":
+                            state.login_state = "manual_recovery_required"
                 job.status = "failed"
                 job.last_error = "执行租约失效，需人工确认后重新提交"
                 job.completed_at = now

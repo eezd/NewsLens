@@ -2,6 +2,7 @@ import { flushPromises, mount } from "@vue/test-utils"
 import ElementPlus, { ElMessage } from "element-plus"
 import { setActivePinia } from "pinia"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { createRouter, createWebHashHistory } from "vue-router"
 import App from "@/App.vue"
 import { pinia } from "@/pinia"
 import { useUserStore } from "@/pinia/stores/user"
@@ -136,6 +137,9 @@ vi.mock("axios", async (importOriginal) => {
       case "admin/jobs":
         data = { items: [], total: 0, page: 1, page_size: 20, counts: { queued: 0, running: 0, waiting_human: 0, succeeded: 0, failed: 0, cancelled: 0 } }
         break
+      case "admin/sources/jin10/auth":
+        data = { status: "missing", saved_at: null, verified_at: null, last_error: null }
+        break
       case "admin/browser/jin10":
         data = api.browserMode ? { session_id: "a".repeat(32), mode: api.browserMode } : null
         break
@@ -231,6 +235,32 @@ describe("公开阅读与管理 API 页面边界", () => {
     expect(router.currentRoute.value.query.date).toBe("2026-12-01")
     expect(view.findAll(".day-cell")).toHaveLength(31)
     expect(api.requests.every(row => row.method === "get")).toBe(true)
+  })
+
+  it("标题链接跟随 hash 路由，修饰键保留新标签行为且普通点击仍打开弹窗", async () => {
+    api.withContent = true
+    const history = createWebHashHistory()
+    const hashRouter = createRouter({ history, routes: [{ path: "/analysis/:id", component: { template: "<div />" } }] })
+    const resolve = router.resolve.bind(router)
+    vi.spyOn(router, "resolve").mockImplementation((...args) => {
+      const result = resolve(...args)
+      return result.path.startsWith("/analysis/") ? { ...result, href: hashRouter.resolve(result.fullPath).href } : result
+    })
+    try {
+      const view = await render("/?date=2026-11-01")
+      const link = view.get(".analysis-card h3 a")
+      expect(link.attributes("href")).toBe(hashRouter.resolve("/analysis/fixture-id").href)
+      const modified = new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true })
+      link.element.dispatchEvent(modified)
+      await flushPromises()
+      expect(modified.defaultPrevented).toBe(false)
+      expect(api.requests.some(row => row.url?.startsWith("public/analyses/"))).toBe(false)
+      await link.trigger("click")
+      await flushPromises()
+      expect(api.requests.some(row => row.url?.startsWith("public/analyses/"))).toBe(true)
+    } finally {
+      history.destroy()
+    }
   })
 
   it("快速选日后晚到的旧数据不覆盖当前选择", async () => {

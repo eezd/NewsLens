@@ -16,6 +16,7 @@ from app.api.schemas import BrowserCommand, BrowserTicket, CrawlRequest, Source
 from app.core.security import digest_secret
 from app.core.time import utcnow
 from app.crawling.browser import LOGIN_CHECK_STATES
+from app.crawling.jin10_auth import Jin10CredentialStore
 from app.crawling.service import enqueue_source, make_queue
 from app.crawling.transport import CrawlError
 from app.db.models import Job, SourceState
@@ -58,9 +59,18 @@ async def cancel(job_id: UUID, request: Request, _admin: Admin):
     return success()
 
 
+@router.get("/sources/jin10/auth")
+async def jin10_auth(request: Request, _admin: Admin):
+    return success(await Jin10CredentialStore(resources(request)).public())
+
+
 @router.post("/browser/jin10/start")
 async def start_browser(request: Request, _admin: Admin):
     resource = resources(request)
+    try:
+        Jin10CredentialStore(resource).check_key()
+    except CrawlError as error:
+        raise ApiError(409, "金十采集凭据主密钥不可用", str(error)) from error
     async with resource.sessions.begin() as session:
         state = await session.get(SourceState, "jin10", with_for_update=True)
         if state is None or not state.enabled:

@@ -1,15 +1,7 @@
-import base64
-import re
-
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from app.core.security import digest_secret
-
-
-def solve_captcha(data: dict) -> str:
-    svg = base64.b64decode(data["image"].split(",", 1)[1]).decode()
-    return re.search(r">([A-Z2-9]{4})</text>", svg).group(1)
 
 
 async def login(client, *, password="correct password"):
@@ -18,7 +10,7 @@ async def login(client, *, password="correct password"):
         "username": "admin",
         "password": password,
         "captcha_id": captcha["captcha_id"],
-        "code": solve_captcha(captcha),
+        "code": "ABCD",  # 由测试夹具固定，不从生产响应提取。
     }
     return await client.post("/api/v1/auth/login", json=body), body
 
@@ -68,7 +60,7 @@ async def test_expired_captcha_and_session(client, fake_resources):
             "username": "admin",
             "password": "correct password",
             "captcha_id": captcha["captcha_id"],
-            "code": solve_captcha(captcha),
+            "code": "ABCD",
         },
     )
     assert response.status_code == 401

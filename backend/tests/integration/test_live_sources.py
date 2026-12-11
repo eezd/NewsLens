@@ -2,13 +2,12 @@ import asyncio
 import os
 from unittest.mock import AsyncMock
 
-import aiohttp
 import pytest
 
-from app.crawling.adapters import ADAPTERS
 from app.crawling.browser import BrowserRuntime
-from app.crawling.service import enqueue_source, make_queue
-from app.crawling.transport import HttpTransport, SourceLimiter
+from app.crawling.service import CrawlService, enqueue_source, make_queue
+from app.crawling.store import CrawlStore
+from app.crawling.transport import SourceLimiter
 
 pytestmark = [
     pytest.mark.integration,
@@ -28,8 +27,10 @@ async def test_live_listing_pagination_and_one_detail(
     queue = make_queue(resource)
     await enqueue_source(resource, source, "incremental")
     lease = await queue.claim("live-readonly")
+    service = CrawlService(resource, queue)
+    store = CrawlStore(resource, queue, lease, source)
+    state = await store.state()
     limiter = SourceLimiter(resource.redis, resource.prefix, source)
-    adapter = ADAPTERS[source]
 
     async def guard():
         assert await queue.heartbeat(lease), "真实探测已失去任务租约"
@@ -41,13 +42,14 @@ async def test_live_listing_pagination_and_one_detail(
 
     limiter.guard = guard
     heartbeat = asyncio.create_task(pulse())
+    service.limiter = lambda *_: limiter
     try:
         async with (
             asyncio.timeout(600),
-            aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as session,
-            BrowserRuntime(resource, source, limiter, queue, lease) as browser,
+            service.runtime(source, lease, store, state) as (adapter, http, browser),
         ):
-            http = HttpTransport(session, limiter, source)
+            if source == "jin10":
+                assert browser is None
             page = await adapter.listing(http, browser)
             assert page.articles
             second = await adapter.listing(http, browser, page.cursor)
@@ -56,7 +58,9 @@ async def test_live_listing_pagination_and_one_detail(
                 a.source_item_id for a in page.articles
             }
             candidate = next(
-                a for a in page.articles if a.status != "restricted" and not a.raw.get("products")
+                a
+                for a in page.articles
+                if a.status != "restricted" and not a.raw.get("products_required")
             )
             item = await adapter.detail(http, browser, candidate)
             assert item.status == "ready", item.error
@@ -74,7 +78,7 @@ async def test_live_jin10_official_qr_dialog(integration_resources, browser_prof
     queue = make_queue(resource)
     await queue.enqueue("browser_login", {}, "live-qr")
     lease = await queue.claim("live-qr")
-    limiter = SourceLimiter(resource.redis, resource.prefix, "jin10")
+    lease_guard = CrawlService(resource, queue).lease_guard(lease)
 
     async def pulse():
         while True:
@@ -85,7 +89,7 @@ async def test_live_jin10_official_qr_dialog(integration_resources, browser_prof
     try:
         async with (
             asyncio.timeout(300),
-            BrowserRuntime(resource, "jin10", limiter, queue, lease) as browser,
+            BrowserRuntime(resource, "jin10", lease_guard, queue, lease) as browser,
         ):
             browser.logged_in = AsyncMock(wraps=browser.logged_in)
             login = asyncio.create_task(browser.human_login())

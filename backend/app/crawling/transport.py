@@ -94,7 +94,7 @@ def retry_after(value: str | None) -> float:
 HOSTS = {
     "wallstreetcn": {"wallstreetcn.com", "api.wscn.net"},
     "cls": {"www.cls.cn", "wwwjs.cls.cn", "cdnjs.cls.cn", "image.cls.cn"},
-    "jin10": {"jin10.com", "weixin.qq.com"},
+    "jin10": {"jin10.com", "weixin.qq.com", "reference-api.jin10.com"},
 }
 
 
@@ -121,7 +121,14 @@ class HttpTransport:
         self.limiter = limiter
         self.source = source
 
-    async def get(self, url: str) -> tuple[str, bytes]:
+    async def get(self, url: str, *, headers=None) -> tuple[str, bytes]:
+        current, content, _ = await self._get(url, headers=headers)
+        return current, content
+
+    async def _get(self, url: str, *, headers=None) -> tuple[str, bytes, bool]:
+        request_headers = dict(headers or {})
+        if urlsplit(url).scheme != "https" or urlsplit(url).netloc != "reference-api.jin10.com":
+            request_headers = {k: v for k, v in request_headers.items() if k.lower() != "x-token"}
         for attempt in range(3):
             current = url
             try:
@@ -129,18 +136,33 @@ class HttpTransport:
                     if not allowed_url(self.source, current):
                         raise CrawlError("UNEXPECTED_ORIGIN")
                     await self.limiter.acquire()
-                    async with self.session.get(current, allow_redirects=False) as response:
+                    authenticated = self.source == "jin10" and any(
+                        key.lower() == "x-token" and value for key, value in request_headers.items()
+                    )
+                    async with self.session.get(
+                        current, allow_redirects=False, headers=request_headers
+                    ) as response:
                         if response.status in (301, 302, 303, 307, 308):
                             location = response.headers.get("Location")
                             if not location:
                                 raise CrawlError("INVALID_REDIRECT")
-                            current = urljoin(current, location)
+                            target = urljoin(current, location)
+                            before, after = urlsplit(current), urlsplit(target)
+                            if (before.scheme, before.netloc) != (after.scheme, after.netloc):
+                                request_headers = {
+                                    k: v
+                                    for k, v in request_headers.items()
+                                    if k.lower() != "x-token"
+                                }
+                            current = target
                             continue
                         if response.status == 429:
                             await self.limiter.cooldown(
                                 retry_after(response.headers.get("Retry-After"))
                             )
                             raise CrawlError("RATE_LIMITED")
+                        if response.status == 401 and authenticated:
+                            raise CrawlError("AUTH_EXPIRED")
                         if response.status in (401, 403):
                             raise CrawlError("ACCESS_RESTRICTED")
                         if response.status >= 500:
@@ -153,7 +175,7 @@ class HttpTransport:
                             content.extend(chunk)
                             if len(content) > 8 * 1024 * 1024:
                                 raise CrawlError("RESPONSE_TOO_LARGE")
-                        return current, bytes(content)
+                        return current, bytes(content), authenticated
                 raise CrawlError("TOO_MANY_REDIRECTS")
             except (aiohttp.ClientError, TimeoutError) as error:
                 if attempt == 2:
@@ -164,12 +186,14 @@ class HttpTransport:
             await asyncio.sleep(2**attempt)
         raise AssertionError("不可达")
 
-    async def json(self, url: str) -> dict:
-        _, content = await self.get(url)
+    async def json(self, url: str, *, headers=None) -> dict:
+        _, content, authenticated = await self._get(url, headers=headers)
         try:
             result = json.loads(content)
         except (ValueError, UnicodeError) as error:
             raise CrawlError("INVALID_JSON") from error
         if not isinstance(result, dict):
             raise CrawlError("INVALID_JSON_SHAPE")
+        if self.source == "jin10" and result.get("status") == 401:
+            raise CrawlError("AUTH_EXPIRED" if authenticated else "ACCESS_RESTRICTED")
         return result

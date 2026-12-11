@@ -8,6 +8,15 @@ export interface CrawlJob {
   status: string
   last_error: string | null
 }
+export interface Jin10AuthState {
+  status: "missing" | "available" | "expired" | "unavailable"
+  saved_at: string | null
+  verified_at: string | null
+  last_error: string | null
+}
+export function getJin10AuthApi() {
+  return request<ApiResponseData<Jin10AuthState>>({ url: "admin/sources/jin10/auth" })
+}
 export interface BrowserState {
   session_id: string
   mode: string

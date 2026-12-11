@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.api.errors import ApiError
 from app.core.security import digest_secret
 from app.services.auth import AuthService
-from tests.test_auth import login, solve_captcha
+from tests.test_auth import login
 
 pytestmark = pytest.mark.integration
 
@@ -28,7 +28,7 @@ async def test_real_redis_captcha_session_expiry_and_atomic_limits(
             "username": "admin",
             "password": "correct password",
             "captcha_id": captcha["captcha_id"],
-            "code": solve_captcha(captcha),
+            "code": "ABCD",
         },
     )
     assert response.status_code == 401

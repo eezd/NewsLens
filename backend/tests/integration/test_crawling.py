@@ -1,5 +1,6 @@
 import asyncio
 from datetime import timedelta
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy import func, select, update
@@ -147,7 +148,9 @@ async def test_changed_backfill_blocks_old_commit(integration_resources):
         await store.save([], {"complete": True}, original)
 
 
-async def test_expired_human_wait_blocks_queued_automatic_browser(integration_resources):
+async def test_expired_human_wait_does_not_block_anonymous_collection(
+    integration_resources, monkeypatch
+):
     resource = integration_resources
     queue = make_queue(resource)
     job_id = await queue.enqueue("browser_login", {}, "human-expiry")
@@ -164,10 +167,45 @@ async def test_expired_human_wait_blocks_queued_automatic_browser(integration_re
     async with resource.sessions() as session:
         assert (await session.get(Job, queued_id)).status == "queued"
         assert (await session.get(SourceState, "jin10")).login_state == "manual_recovery_required"
-    pending = await queue.claim("cannot-open-browser")
+    from app.crawling.jin10 import Jin10ApiClient
+
+    async def listing(self, page):
+        return {
+            "list": [
+                {
+                    "id": 1,
+                    "type": "news",
+                    "title": "Title",
+                    "display_datetime": "2026-11-01 00:00:00",
+                }
+            ],
+            "top_articles": [],
+            "page": 1,
+            "page_size": 20,
+            "total": 1,
+        }
+
+    async def detail(self, item_id):
+        from app.crawling.jin10_auth import Credential
+
+        return {
+            "id": 1,
+            "type": "news",
+            "title": "Title",
+            "display_datetime": "2026-11-01 00:00:00",
+            "content": "Full",
+            "more": False,
+            "access": {"has_products": False, "products": []},
+        }, Credential()
+
+    monkeypatch.setattr(Jin10ApiClient, "listing", listing)
+    monkeypatch.setattr(Jin10ApiClient, "detail", detail)
+    no_browser = Mock(side_effect=AssertionError("过期人工任务不能重新启动浏览器"))
+    monkeypatch.setattr("app.crawling.service.BrowserRuntime", no_browser)
+    pending = await queue.claim("http-without-browser", lane="general")
     await execute(queue, pending)
     async with resource.sessions() as session:
         job = await session.get(Job, queued_id)
-        assert job.status == "failed" and job.last_error.endswith("MANUAL_RECOVERY_REQUIRED")
-    with pytest.raises(CrawlError, match="MANUAL_RECOVERY_REQUIRED"):
-        await enqueue_source(resource, "jin10", "incremental")
+        assert job.status == "succeeded"
+    no_browser.assert_not_called()
+    assert await enqueue_source(resource, "jin10", "incremental") != queued_id

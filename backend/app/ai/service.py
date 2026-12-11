@@ -1,9 +1,9 @@
 import json
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import func, select, update
+from sqlalchemy import String, cast, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from app.ai.client import MAX_INPUT_CHARS, AIClient
@@ -17,8 +17,10 @@ from app.ai.skills import (
 )
 from app.api.errors import ApiError
 from app.core.time import SHANGHAI, day_window, report_due_at, utcnow
+from app.crawling.coverage import completed_ranges, merge_ranges
 from app.db.models import DailyReport, Job, NewsAnalysis, NewsArticle, SourceState
 from app.services.jobs import Handler, JobQueue
+from app.services.news_scope import in_news_scope, news_scope_clause
 from app.services.public import current_analyses
 from app.services.reports import Coverage, require_publishable
 
@@ -39,10 +41,12 @@ async def owned(session, lease):
     return job
 
 
-async def enqueue_analysis(resources, queue, session, article, *, historical=False):
-    if article.content_status != "ready" or not article.body_text:
+async def enqueue_analysis(resources, queue, session, article, *, historical=False, pinned=None):
+    if article.content_status != "ready" or not article.body_text or not in_news_scope(article):
         return None
-    pin = await CredentialStore(resources).pin("realtime", session)
+    pin = (
+        pinned if pinned is not None else await CredentialStore(resources).pin("realtime", session)
+    )
     if not pin:
         return None
     payload = {
@@ -69,23 +73,25 @@ async def report_inputs(session, day: date):
     )
     scanned = []
     for state in states:
-        for checkpoint in (state.incremental_checkpoint, state.backfill_checkpoint):
-            if checkpoint.get("complete") and not checkpoint.get("error"):
-                try:
-                    if (
-                        state.backfill_start_at <= start
-                        and datetime.fromisoformat(checkpoint["scanned_at"]) >= end
-                        and datetime.fromisoformat(checkpoint["oldest_at"]) <= start
-                    ):
-                        scanned.append(state.source)
-                        break
-                except (KeyError, ValueError):
-                    continue
+        ranges = merge_ranges(
+            [
+                *completed_ranges(state.incremental_checkpoint),
+                *completed_ranges(state.backfill_checkpoint),
+            ]
+        )
+        if state.backfill_start_at <= start and any(
+            lower <= start and upper >= end for lower, upper in ranges
+        ):
+            scanned.append(state.source)
     articles = list(
         (
             await session.scalars(
                 select(NewsArticle)
-                .where(NewsArticle.published_at >= start, NewsArticle.published_at < end)
+                .where(
+                    NewsArticle.published_at >= start,
+                    NewsArticle.published_at < end,
+                    news_scope_clause(),
+                )
                 .order_by(NewsArticle.id)
             )
         ).all()
@@ -161,7 +167,11 @@ class AIService:
             article = await session.get(NewsArticle, news_id)
             if not article or article.revision != payload["news_revision"]:
                 raise AIError("ARTICLE_CHANGED")
-            if article.content_status != "ready" or not article.body_text:
+            if (
+                article.content_status != "ready"
+                or not article.body_text
+                or not in_news_scope(article)
+            ):
                 raise AIError("ARTICLE_NOT_READY")
             statement = select(NewsAnalysis).where(
                 NewsAnalysis.news_id == news_id,
@@ -199,6 +209,7 @@ class AIService:
                 not current
                 or current.revision != payload["news_revision"]
                 or current.content_status != "ready"
+                or not in_news_scope(current)
             ):
                 raise AIError("ARTICLE_CHANGED")
             day = current.published_at.astimezone(SHANGHAI).date()
@@ -357,13 +368,26 @@ class AIService:
         """独立 worker 的短事务补漏；只有管理员显式启用的链路才入队。"""
         async with self.resources.sessions.begin() as session:
             rt = await self.credentials.current("realtime", session=session)
-            if rt and rt["enabled"]:
+            rt_pin = (
+                await self.credentials.pin("realtime", session) if rt and rt["enabled"] else None
+            )
+            if rt_pin:
                 rows = (
                     await session.scalars(
                         select(NewsArticle)
                         .where(
                             NewsArticle.content_status == "ready",
+                            news_scope_clause(),
                             NewsArticle.fetched_at >= self.credentials.activated(rt),
+                            ~select(Job.id)
+                            .where(
+                                Job.kind == "analyze_news",
+                                Job.payload["news_id"].astext == cast(NewsArticle.id, String),
+                                Job.payload["news_revision"].as_integer() == NewsArticle.revision,
+                                Job.payload["config_hash"].astext == rt_pin["config_hash"],
+                                Job.payload["skill_hash"].astext == rt_pin["skill_hash"],
+                            )
+                            .exists(),
                             ~select(NewsAnalysis.id)
                             .where(
                                 NewsAnalysis.news_id == NewsArticle.id,
@@ -378,9 +402,14 @@ class AIService:
                     )
                 ).all()
                 for article in rows:
-                    await enqueue_analysis(self.resources, self.queue, session, article)
+                    await enqueue_analysis(
+                        self.resources, self.queue, session, article, pinned=rt_pin
+                    )
             daily = await self.credentials.current("daily", session=session)
             if not daily or not daily["enabled"]:
+                return
+            daily_pin = await self.credentials.pin("daily", session)
+            if not daily_pin:
                 return
             earliest = await session.scalar(
                 select(func.min(SourceState.backfill_start_at)).where(SourceState.enabled.is_(True))
@@ -403,12 +432,40 @@ class AIService:
                             )
                         )
                         if not current or current.input_hash != digest(snapshot):
-                            await enqueue_daily(self.resources, self.queue, session, day, snapshot)
-                            count += 1
+                            data = daily_payload(day, daily_pin)
+                            existing = await session.scalar(
+                                select(Job.id).where(
+                                    Job.dedupe_key.in_(
+                                        [
+                                            "daily:"
+                                            + digest([{**data, "historical": historical}, snapshot])
+                                            for historical in (False, True)
+                                        ]
+                                    )
+                                )
+                            )
+                            if existing is None:
+                                await enqueue_daily(
+                                    self.resources,
+                                    self.queue,
+                                    session,
+                                    day,
+                                    snapshot,
+                                    pinned=daily_pin,
+                                )
+                                count += 1
                 day += timedelta(days=1)
 
 
-async def enqueue_daily(resources, queue, session, day, snapshot=None):
+def daily_payload(day, pin):
+    return {
+        "report_date": str(day),
+        "historical": day < utcnow().astimezone(SHANGHAI).date() - timedelta(days=1),
+        **pin,
+    }
+
+
+async def enqueue_daily(resources, queue, session, day, snapshot=None, *, pinned=None):
     # 与来源设置串行化，并在锁内重新判定，不信任按钮或锁前检查。
     await session.scalars(select(SourceState).order_by(SourceState.source).with_for_update())
     if utcnow() < report_due_at(day):
@@ -419,14 +476,10 @@ async def enqueue_daily(resources, queue, session, day, snapshot=None):
     if snapshot is not None and snapshot != current_snapshot:
         raise ApiError(409, "日报输入快照已变化，请重新检查")
     snapshot = current_snapshot
-    pin = await CredentialStore(resources).pin("daily", session)
+    pin = pinned if pinned is not None else await CredentialStore(resources).pin("daily", session)
     if not pin:
         raise AIError("AI_NOT_ENABLED")
-    data = {
-        "report_date": str(day),
-        "historical": day < utcnow().astimezone(SHANGHAI).date() - timedelta(days=1),
-        **pin,
-    }
+    data = daily_payload(day, pin)
     return await queue.enqueue(
         "build_daily_report", data, "daily:" + digest([data, snapshot]), session=session
     )

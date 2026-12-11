@@ -4,6 +4,7 @@ import os
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from alembic import context
+from app.core.database import validate_database_url
 from app.db.models import Base
 
 # 离线 SQL 不需要读取应用凭据；在线迁移必须显式指定专用 URL。
@@ -17,13 +18,9 @@ def do_migrations(connection):
 
 
 async def online():
-    from urllib.parse import urlsplit
-
     if not url:
         raise RuntimeError("在线迁移需要显式设置 DATABASE_URL，应用启动不会自动迁移")
-    parts = urlsplit(url)
-    if parts.scheme != "postgresql+asyncpg" or parts.path not in ("/newslens", "/newslens_test"):
-        raise RuntimeError("迁移仅允许专用 newslens 或 newslens_test 数据库")
+    validate_database_url(url)
     engine = create_async_engine(url)
     try:
         async with engine.connect() as connection:

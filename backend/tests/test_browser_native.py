@@ -9,11 +9,37 @@ from aiohttp import web
 from playwright.async_api import TimeoutError as BrowserTimeout
 
 from app.crawling.browser import BrowserRuntime
+from app.crawling.jin10 import Jin10ApiClient
+from app.crawling.service import CrawlService
 from app.crawling.transport import CrawlError
 
 
-def limiter():
-    return SimpleNamespace(guard=AsyncMock(), acquire=AsyncMock(), cooldown=AsyncMock())
+@pytest.fixture(autouse=True)
+def no_browser_source_rate_limit(monkeypatch):
+    # 所有浏览器专测：一旦访问 HTTP 额度/冷却即失败，不能仅靠页面最终成功判断。
+    for method in ("acquire", "cooldown"):
+        monkeypatch.setattr(
+            "app.crawling.transport.SourceLimiter." + method,
+            AsyncMock(side_effect=AssertionError("浏览器不能访问 HTTP 请求限流")),
+        )
+
+
+@pytest.mark.parametrize("source", ["jin10", "wallstreetcn", "cls"])
+async def test_browser_only_checks_lease_when_http_limiter_is_unavailable(
+    fake_resources, monkeypatch, source
+):
+    queue = SimpleNamespace(heartbeat=AsyncMock(return_value=True))
+    service = CrawlService(fake_resources, queue)
+    no_limiter = Mock(side_effect=AssertionError("浏览器不能构造 HTTP 来源限流器"))
+    monkeypatch.setattr(service, "limiter", no_limiter)
+    lease = object()
+    browser = BrowserRuntime(fake_resources, source, service.lease_guard(lease), queue, lease)
+    await browser.ensure_active()
+    queue.heartbeat.assert_awaited_once_with(lease)
+    no_limiter.assert_not_called()
+    queue.heartbeat.return_value = False
+    with pytest.raises(CrawlError, match="LEASE_LOST"):
+        await browser.ensure_active()
 
 
 async def test_start_leaves_native_network_and_service_workers_enabled(tmp_path, monkeypatch):
@@ -32,15 +58,14 @@ async def test_start_leaves_native_network_and_service_workers_enabled(tmp_path,
     resources = SimpleNamespace(
         prefix="newslens:test:", settings=SimpleNamespace(browser_profile_dir=tmp_path / "jin10")
     )
-    limits = limiter()
-    async with BrowserRuntime(resources, "cls", limits, None, None) as browser:
+    lease_guard = AsyncMock()
+    async with BrowserRuntime(resources, "cls", lease_guard, None, None) as browser:
         await browser.start()
         context.route.assert_not_awaited()
         context.route_web_socket.assert_not_awaited()
         assert "service_workers" not in launch.call_args.kwargs
         assert browser.page is page
-        limits.guard.assert_awaited_once()
-        limits.acquire.assert_not_awaited()
+        lease_guard.assert_awaited_once()
         assert (tmp_path / "cls").stat().st_mode & 0o777 == 0o700
     context.close.assert_awaited_once()
     playwright.stop.assert_awaited_once()
@@ -50,41 +75,36 @@ async def test_start_leaves_native_network_and_service_workers_enabled(tmp_path,
 @pytest.mark.parametrize(
     "url", ["http://xnews.jin10.com/1", "https://evil.invalid/1", "https://u:p@xnews.jin10.com/1"]
 )
-async def test_detail_rejects_untrusted_navigation_before_start(url):
-    browser = BrowserRuntime(
-        SimpleNamespace(prefix="newslens:test:"), "jin10", limiter(), None, None
-    )
-    browser.start = AsyncMock()
-    with pytest.raises(CrawlError, match="UNEXPECTED_ORIGIN"):
-        await browser.jin10_detail(url)
-    browser.start.assert_not_awaited()
+async def test_api_rejects_untrusted_detail_id_before_request(url):
+    http = SimpleNamespace(json=AsyncMock())
+    client = Jin10ApiClient(http, None, None, None)
+    with pytest.raises(CrawlError, match="INVALID_NEWS_ID"):
+        await client.detail(url)
+    http.json.assert_not_awaited()
 
 
 async def test_native_navigation_timeout_is_not_hidden():
     browser = BrowserRuntime(
-        SimpleNamespace(prefix="newslens:test:"), "jin10", limiter(), None, None
+        SimpleNamespace(prefix="newslens:test:"), "jin10", AsyncMock(), None, None
     )
     browser.start = AsyncMock()
     browser.page = SimpleNamespace(goto=AsyncMock(side_effect=BrowserTimeout("offline timeout")))
     browser.checkpoint = AsyncMock()
     with pytest.raises(BrowserTimeout, match="offline timeout"):
-        await browser.jin10_listing(1)
+        await browser.open_login_page()
 
 
-async def test_lease_rechecked_before_returning_page_data():
-    limits = limiter()
-    limits.guard.side_effect = CrawlError("LEASE_LOST")
-    browser = BrowserRuntime(SimpleNamespace(prefix="newslens:test:"), "jin10", limits, None, None)
-    browser.start = AsyncMock()
-    browser.checkpoint = AsyncMock()
-    browser.page = SimpleNamespace(
-        goto=AsyncMock(),
-        wait_for_function=AsyncMock(),
-        evaluate=AsyncMock(return_value=[{"id": 1}]),
+async def test_lease_rechecked_before_returning_token():
+    lease_guard = AsyncMock(side_effect=[None, CrawlError("LEASE_LOST")])
+    browser = BrowserRuntime(
+        SimpleNamespace(prefix="newslens:test:"), "jin10", lease_guard, None, None
+    )
+    browser.context = SimpleNamespace(
+        cookies=AsyncMock(return_value=[{"name": "x-token", "value": "test-token"}])
     )
     with pytest.raises(CrawlError, match="LEASE_LOST"):
-        await browser.jin10_listing(1)
-    limits.acquire.assert_not_awaited()
+        await browser.export_token()
+    assert lease_guard.await_count == 2
 
 
 async def test_real_chromium_native_cache_redirect_fetch_and_websocket(tmp_path):
@@ -136,8 +156,8 @@ async def test_real_chromium_native_cache_redirect_fetch_and_websocket(tmp_path)
             prefix="newslens:test:",
             settings=SimpleNamespace(browser_profile_dir=tmp_path / "jin10"),
         )
-        limits = limiter()
-        async with BrowserRuntime(resources, "cls", limits, None, None) as browser:
+        lease_guard = AsyncMock()
+        async with BrowserRuntime(resources, "cls", lease_guard, None, None) as browser:
             await browser.start()
             errors = []
             browser.page.on("pageerror", lambda error: errors.append(type(error).__name__))
@@ -166,8 +186,6 @@ async def test_real_chromium_native_cache_redirect_fetch_and_websocket(tmp_path)
             assert counts["/redirect"] == counts["/api"] == counts["/socket"] == 1
             assert counts["/page"] == 2
             assert not errors
-            assert limits.guard.await_count >= 3
-            limits.acquire.assert_not_awaited()
-            limits.cooldown.assert_not_awaited()
+            assert lease_guard.await_count >= 3
     finally:
         await runner.cleanup()

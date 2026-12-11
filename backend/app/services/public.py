@@ -9,10 +9,35 @@ from app.ai.skills import DailyReportResult, ReadableNewsAnalysisResult
 from app.api.errors import ApiError
 from app.core.time import SHANGHAI, day_window
 from app.db.models import DailyReport, NewsAnalysis, NewsArticle
+from app.services.news_scope import news_scope_clause
 from app.services.reports import Coverage
 
 
-async def current_analyses(session, start=None, end=None, analysis_id: UUID | None = None):
+async def current_analyses(
+    session, start=None, end=None, analysis_id: UUID | None = None, *, limit: int | None = None
+):
+    if limit is not None:
+        # 应用查询联结，不创建数据库视图、外键或 ORM relationship。
+        statement = (
+            select(NewsAnalysis, NewsArticle)
+            .join(NewsArticle, NewsAnalysis.news_id == NewsArticle.id)
+            .where(
+                NewsAnalysis.status == "published",
+                NewsAnalysis.is_current.is_(True),
+                NewsAnalysis.news_revision == NewsArticle.revision,
+                NewsArticle.content_status == "ready",
+                news_scope_clause(),
+            )
+            .order_by(NewsArticle.published_at.desc(), NewsAnalysis.id.desc())
+            .limit(limit)
+        )
+        if analysis_id is not None:
+            statement = statement.where(NewsAnalysis.id == analysis_id)
+        if start is not None:
+            statement = statement.where(
+                NewsArticle.published_at >= start, NewsArticle.published_at < end
+            )
+        return list((await session.execute(statement)).all())
     statement = select(NewsAnalysis).where(
         NewsAnalysis.status == "published", NewsAnalysis.is_current.is_(True)
     )
@@ -25,6 +50,7 @@ async def current_analyses(session, start=None, end=None, analysis_id: UUID | No
                     NewsArticle.published_at >= start,
                     NewsArticle.published_at < end,
                     NewsArticle.content_status == "ready",
+                    news_scope_clause(),
                 )
             )
         ).all()
@@ -37,7 +63,11 @@ async def current_analyses(session, start=None, end=None, analysis_id: UUID | No
         analyses = (await session.scalars(statement)).all()
         ids = {analysis.news_id for analysis in analyses}
         articles = (
-            (await session.scalars(select(NewsArticle).where(NewsArticle.id.in_(ids)))).all()
+            (
+                await session.scalars(
+                    select(NewsArticle).where(NewsArticle.id.in_(ids), news_scope_clause())
+                )
+            ).all()
             if ids
             else []
         )

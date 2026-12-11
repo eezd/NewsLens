@@ -7,9 +7,11 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app.ai.service import enqueue_analysis, lock_day
 from app.core.time import SHANGHAI, utcnow
+from app.crawling.jin10_auth import AUTH_KEY
 from app.crawling.transport import CrawlError
-from app.db.models import DailyReport, Job, NewsAnalysis, NewsArticle, SourceState
+from app.db.models import AppSetting, DailyReport, Job, NewsAnalysis, NewsArticle, SourceState
 from app.services.jobs import JobQueue
+from app.services.news_scope import in_news_scope
 
 
 def content_hash(article) -> str:
@@ -90,6 +92,16 @@ class CrawlStore:
                     created_id = await session.scalar(statement.returning(NewsArticle.id))
                     changed_ids.append(created_id)
                     invalidated_days.add(item.published_at.astimezone(SHANGHAI).date())
+                elif self.source == "jin10" and item.error == "PAID_CONTENT_EXCLUDED":
+                    # 新规则仅将已有付费记录移出业务范围，不抹掉已保存正文或修改其版本。
+                    if in_news_scope(existing):
+                        invalidated_days.add(existing.published_at.astimezone(SHANGHAI).date())
+                    existing.raw_payload = {
+                        **existing.raw_payload,
+                        **item.raw,
+                        "error": item.error,
+                    }
+                    existing.fetched_at = utcnow()
                 elif item.status == "pending" and existing.content_status == "ready":
                     # 暂时网络失败不能用列表摘要覆盖已保存的全文。
                     existing.fetched_at = utcnow()
@@ -169,4 +181,6 @@ class CrawlStore:
             _, state = await self.locked(session, start_at)
             state.last_error = error
             if self.source == "jin10" and error == "HUMAN_WAIT_EXPIRED":
-                state.login_state = "manual_recovery_required"
+                auth = await session.get(AppSetting, AUTH_KEY)
+                if not auth or auth.value.get("state") != "available":
+                    state.login_state = "manual_recovery_required"

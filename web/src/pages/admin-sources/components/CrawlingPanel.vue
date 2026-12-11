@@ -1,14 +1,16 @@
 <script lang="ts" setup>
 import type RFB from "@novnc/novnc"
-import type { BrowserState, CrawlJob, Source } from "../apis/crawling"
+import type { BrowserState, CrawlJob, Jin10AuthState, Source } from "../apis/crawling"
 import { isCancel } from "axios"
 import { useUserStore } from "@/pinia/stores/user"
-import { browserCommandApi, browserTicketApi, cancelJobApi, getBrowserApi, getJobsApi, startBrowserApi, startCrawlApi } from "../apis/crawling"
+import { browserCommandApi, browserTicketApi, cancelJobApi, getBrowserApi, getJin10AuthApi, getJobsApi, startBrowserApi, startCrawlApi } from "../apis/crawling"
 
 const props = defineProps<{ enabledSources: string[] }>()
 const user = useUserStore()
 const route = useRoute()
 const jobs = ref<CrawlJob[]>([])
+const auth = ref<Jin10AuthState>()
+const authLabels = { missing: "未保存", available: "凭据可用（会员权益未验证）", expired: "已过期，请显式登录保存", unavailable: "不可用，请检查 AI_MASTER_KEY 或密文" }
 const browser = ref<BrowserState | null>(null)
 const loginCheckMessages = {
   checking: "正在向官网校验登录，最多等待30秒",
@@ -48,9 +50,10 @@ async function refresh() {
   const current = ++refreshVersion
   const active = () => !disposed && session === user.getSessionVersion() && current === refreshVersion
   try {
-    const [taskData, browserData] = await Promise.all([getJobsApi(), getBrowserApi()])
+    const [taskData, browserData, authData] = await Promise.all([getJobsApi(), getBrowserApi(), getJin10AuthApi()])
     if (!active()) return
     jobs.value = taskData.data.items
+    auth.value = authData.data
     if (browser.value?.session_id !== browserData.data?.session_id) disconnect()
     browser.value = browserData.data
   } catch (cause) {
@@ -129,6 +132,12 @@ onBeforeUnmount(() => {
   <section class="collection-panel panel">
     <h2>采集任务</h2>
     <p>任务由独立 worker 执行；不会生成 AI 分析。历史和全文受限时明确报错，不宣称覆盖完成。</p>
+    <p>金十 HTTP 采集不启动浏览器；扫码等待不阻塞公开新闻采集。受限正文只有在保存新凭据后才可手动重试，每次最多20条。</p>
+    <p role="status">
+      HTTP 采集凭据：{{ auth ? authLabels[auth.status] : '正在读取' }}<template v-if="auth?.last_error">
+        · {{ auth.last_error }}
+      </template>
+    </p>
     <div class="actions">
       <el-select v-model="selectedSource" aria-label="采集来源" class="source-select">
         <el-option label="华尔街见闻" value="wallstreetcn" />
@@ -170,10 +179,11 @@ onBeforeUnmount(() => {
     <el-dialog v-model="visible" title="金十同会话浏览器" width="1000px" :close-on-click-modal="false" destroy-on-close>
       <p>先创建登录任务，再连接只读画面。未登录时系统打开金十官网真实 APP 扫码框；已登录时仍保留同一浏览器，等待你明确确认。需要操作时先请求暂停并接管，再连接交互画面。二维码来自官网，本系统不生成或替换。</p>
       <p>手动登录会话最多等待 15 分钟。点击“撤销输入并验证恢复”后，系统先撤销输入，再验证登录；验证成功即结束本次登录任务并关闭会话。关闭弹窗或断线不会结束任务，也不会自动恢复采集。</p>
-      <p>worker 状态：{{ browser?.mode ?? '尚无有效会话' }}；{{ connectionStatus }}</p>
+      <p>官网登录会话：{{ browser?.mode ?? '尚无有效会话' }}；{{ connectionStatus }}</p>
       <p role="status">
         登录校验：{{ loginCheckMessage }}
       </p>
+      <p>验证后会将采集 Token 加密保存；只有 SDK 成功且凭据保存成功才完成任务。保存失败会显示任务错误，不覆盖旧有效凭据。已登录 Profile 可直接验证导出，无须退出或重新扫码；HTTP 凭据可用不代表会员全文权益已验证。</p>
       <p>校验异常不会认定你未登录，也不会自动刷新或跳转页面；同页排查后可再次点击验证。只有官网明确返回认证成功才会结束等待。</p>
       <div class="actions">
         <el-button :disabled="busy || !browser" @click="perform(() => connect('view'))">

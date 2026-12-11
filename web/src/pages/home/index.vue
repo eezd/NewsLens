@@ -177,7 +177,7 @@ onBeforeUnmount(() => {
             <article v-for="item in analyses.items" :key="item.id" class="analysis-card panel">
               <div class="article-meta">
                 <span class="badge">{{ sourceName(item.source) }}</span><time>{{ shanghaiTime(item.published_at) }}</time>
-              </div><h3><a :href="`/analysis/${item.id}`" @click.prevent="openAnalysis(item.id)">{{ item.result.title }}</a></h3><p class="summary">
+              </div><h3><a :href="router.resolve(`/analysis/${item.id}`).href" @click.exact.prevent="openAnalysis(item.id)">{{ item.result.title }}</a></h3><p class="summary">
                 {{ item.result.summary }}
               </p><div class="article-footer">
                 <span class="badge">{{ categoryName(item.result.category) }}</span><span class="score">{{ item.result.importance == null ? '未评定' : `${item.result.importance} / 10` }}</span>

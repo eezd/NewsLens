@@ -8,8 +8,7 @@ import uvicorn
 
 from app.core.security import digest_secret
 from app.crawling.browser import BrowserRuntime
-from app.crawling.service import make_queue
-from app.crawling.transport import SourceLimiter
+from app.crawling.service import CrawlService, make_queue
 from app.main import create_app
 
 pytestmark = pytest.mark.integration
@@ -65,7 +64,7 @@ async def test_real_same_browser_readonly_takeover_revocation(
         assert server.started
         url = f"http://127.0.0.1:{listener.getsockname()[1]}/api/v1/admin/browser/jin10/ws"
         async with BrowserRuntime(
-            resource, "jin10", SourceLimiter(resource.redis, resource.prefix, "jin10"), queue, lease
+            resource, "jin10", CrawlService(resource, queue).lease_guard(lease), queue, lease
         ) as browser:
             await browser.start()
             await browser.page.set_content(
