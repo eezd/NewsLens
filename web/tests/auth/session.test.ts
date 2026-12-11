@@ -2,6 +2,7 @@ import type { AxiosRequestConfig } from "axios"
 import { getToken } from "@@/utils/local-storage"
 import { isCancel } from "axios"
 import { ElMessage } from "element-plus"
+import NProgress from "nprogress"
 import { setActivePinia } from "pinia"
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { nextTick } from "vue"
@@ -70,6 +71,7 @@ beforeAll(() => {
 })
 
 beforeEach(async () => {
+  vi.useFakeTimers()
   useUserStore().resetToken()
   localStorage.clear()
   api.user = { username: "admin", roles: ["admin"], permissions: [] }
@@ -81,14 +83,29 @@ beforeEach(async () => {
   await router.replace("/login")
 })
 
-afterEach(() => {
+afterEach(async () => {
   resetRouter()
   dynamicRoutes.splice(initialDynamicRouteCount)
   ElMessage.closeAll()
-  vi.restoreAllMocks()
+  // 等实际进度条的退出动画和队列结束后再销毁 DOM，避免真实定时器跨测试环境执行。
+  NProgress.done()
+  try {
+    await vi.runAllTimersAsync()
+  } finally {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  }
 })
 
 describe("登录守卫与动态权限", () => {
+  it("真实路由进度条在 DOM 销毁前完成所有退出定时器", async () => {
+    await router.push("/403")
+    NProgress.done()
+    await vi.runAllTimersAsync()
+    expect(document.querySelector("#nprogress")).toBeNull()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it("匿名访问保留完整回跳地址，登录页无需身份请求", async () => {
     await router.push("/permission?next=%2Fdocs%3Fx%3D1#section")
     expect(router.currentRoute.value.path).toBe("/login")
