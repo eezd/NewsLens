@@ -44,6 +44,22 @@ defineProps<{ analysis: Analysis }>()
         本条分析未列出其他不确定性。
       </p>
     </section>
+    <section v-if="analysis.result.keywords?.length">
+      <h2>事件关键词</h2><p>{{ analysis.result.keywords.join(' · ') }}</p>
+    </section>
+    <section v-if="analysis.packages && analysis.packages.length > 1">
+      <h2>同事件分析包 · {{ analysis.packages.length }} 篇</h2>
+      <details v-for="item in analysis.packages" :key="item.id">
+        <summary>{{ sourceName(item.source) }} · {{ item.result.title }}</summary>
+        <p>{{ item.result.summary }}</p>
+        <ul>
+          <li v-for="(point, index) in item.result.key_points" :key="index">
+            {{ point }}
+          </li>
+        </ul>
+        <a v-if="safeNewsUrl(item.source_url)" :href="safeNewsUrl(item.source_url)" target="_blank" rel="noopener noreferrer">查看该包原文 ↗</a>
+      </details>
+    </section>
     <footer class="toolbar">
       <span v-for="tag in analysis.result.tags" :key="tag" class="tag">{{ tag }}</span><a v-if="safeNewsUrl(analysis.source_url)" :href="safeNewsUrl(analysis.source_url)" target="_blank" rel="noopener noreferrer">前往原文 ↗</a>
     </footer>

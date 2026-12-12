@@ -35,6 +35,7 @@ async def test_other_channel_checkpoint_restarts_without_old_coverage(
         column="backfill_checkpoint",
         state=AsyncMock(return_value=state),
         save=AsyncMock(),
+        discarded_ids=AsyncMock(return_value=set()),
         error=AsyncMock(),
     )
     monkeypatch.setattr(module, "CrawlStore", lambda *_: store)

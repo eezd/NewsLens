@@ -8,10 +8,15 @@ from app.core.time import utcnow
 from app.db.models import AppSetting
 
 WEIGHT_KEY_PREFIX = "ai:source-weight:"
-WEIGHT_GUIDANCE = (
+LEGACY_WEIGHT_GUIDANCE = (
     "来源权重 source_weight 为管理员分配的1–10整数，默认5，越高表示生成分析时越应关注该来源。"
-    "日报节点的 source_weights 是 analysis_id 到来源权重的映射，汇总时应保留这一参考。"
-    "权重仅用于内容侧重点，不代表事实可信度，不得据此编造事实、遗漏低权重新闻或省略必要引用。"
+    "权重仅用于内容侧重点，不代表事实可信度，不得据此编造事实。"
+)
+WEIGHT_GUIDANCE = (
+    "来源权重source_weight为1–10整数，默认5。最终星级按金融内容分80%、来源权重20%四舍五入。"
+    "高权重保留更多关键数据与条件，低权重快讯尽量简短；不得为凑字数添加事实。"
+    "日报source_weights为原包ID到来源权重的映射，输入已筛除最终星级或金融内容分<=4的包，"
+    "必须覆盖所有实际输入ID；权重不代表事实可信度，不能声称已经验证。"
 )
 
 

@@ -1,9 +1,11 @@
+import type { Analysis } from "@/common/apis/news"
 import { flushPromises, mount } from "@vue/test-utils"
 import ElementPlus, { ElMessage } from "element-plus"
 import { setActivePinia } from "pinia"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createRouter, createWebHashHistory } from "vue-router"
 import App from "@/App.vue"
+import AnalysisBody from "@/common/components/AnalysisBody.vue"
 import { pinia } from "@/pinia"
 import { useUserStore } from "@/pinia/stores/user"
 import { installPlugins } from "@/plugins"
@@ -306,6 +308,27 @@ describe("公开阅读与管理 API 页面边界", () => {
     expect(api.requests.some(row => row.url === "auth/logout")).toBe(false)
   })
 
+  it("事件集合展示关键词与各原包，模型HTML和危险链接仍不可执行", () => {
+    const item: Analysis = {
+      id: "one",
+      source: "cls",
+      source_url: "https://www.cls.cn/detail/1",
+      published_at: "2026-11-01T00:00:00Z",
+      generated_at: "2026-11-01T01:00:00Z",
+      result: { title: "同一事件", summary: "摘要", key_points: ["事实"], impact: [], uncertainties: [], tags: [], keywords: ["央行", "利率", "调整"] }
+    }
+    const second: Analysis = { ...item, id: "two", source: "jin10", source_url: "javascript:alert(1)", result: { ...item.result, summary: "<img src=x onerror=alert(1)>" } }
+    const view = mount(AnalysisBody, { props: { analysis: { ...item, packages: [item, second] } } })
+    expect(view.text()).toContain("央行 · 利率 · 调整")
+    expect(view.findAll("details")).toHaveLength(2)
+    expect(view.text()).toContain("财联社")
+    expect(view.text()).toContain("金十")
+    expect(view.text()).toContain(second.result.summary)
+    expect(view.find("img").exists()).toBe(false)
+    expect(view.find("a[href^='javascript:']").exists()).toBe(false)
+    view.unmount()
+  })
+
   it("公开分析以纯文本呈现，日报保留逐条引用入口", async () => {
     const view = await render("/analysis/fixture-id")
     expect(view.text()).toContain("测试分析")
@@ -349,7 +372,7 @@ describe("公开阅读与管理 API 页面边界", () => {
     expect(view.text()).toContain("本月暂无已发布分析")
   })
 
-  it("来源独立保存北京时间起点，重复提交不启动任务", async () => {
+  it("来源独立保存北京时间起点，重复提交不直接创建历史任务", async () => {
     useUserStore().setToken("admin-token")
     const view = await render("/admin")
     expect(view.text()).toContain("待执行采集验证")
@@ -369,15 +392,15 @@ describe("公开阅读与管理 API 页面边界", () => {
     expect(patches).toHaveLength(1)
     expect(patches[0]?.url).toBe("admin/sources/wallstreetcn")
     expect(JSON.parse(String(patches[0]?.data))).toEqual({ enabled: true, backfill_start_at: "2026-11-02T00:00:00+08:00" })
-    expect(view.get("[role='status']").text()).toContain("不自动创建采集任务")
+    expect(view.get("[role='status']").text()).toContain("启用来源将每 60 秒检查实时新文章，历史回补仍须手动启动")
     expect(api.requests.some(row => row.method === "post")).toBe(false)
   })
 
-  it("采集必须显式启动，金十暂停确认前不允许交互连接", async () => {
+  it("可显式立即检查实时增量，金十暂停确认前不允许交互连接", async () => {
     useUserStore().setToken("admin-token")
     api.browserMode = "waiting_human"
     const view = await render("/admin")
-    await view.findAll("button").find(button => button.text() === "启动增量")?.trigger("click")
+    await view.findAll("button").find(button => button.text() === "立即检查实时增量")?.trigger("click")
     await flushPromises()
     expect(api.requests.find(row => row.url === "admin/sources/wallstreetcn/crawl")?.data).toBe(JSON.stringify({ mode: "incremental" }))
     await view.findAll("button").find(button => button.text() === "打开金十浏览器")?.trigger("click")

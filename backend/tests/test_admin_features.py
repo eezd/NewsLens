@@ -131,7 +131,7 @@ def test_analysis_old_and_new_contracts_are_distinct():
         ReadableNewsAnalysisResult.model_validate({**RESULT, "category": "made-up"})
 
 
-async def test_pin_skill_change_keeps_existing_snapshot_and_adds_v2(fake_resources):
+async def test_pin_skill_change_keeps_existing_snapshot_and_adds_v3(fake_resources):
     session = MemorySession()
     session.rows["ai:realtime"] = AppSetting(
         key="ai:realtime",
@@ -145,7 +145,7 @@ async def test_pin_skill_change_keeps_existing_snapshot_and_adds_v2(fake_resourc
     first = await store.pin("realtime", session)
     first_insert = session.execute.call_args.args[0]
     values = first_insert.compile(dialect=postgresql.dialect()).params["value"]
-    assert values["analysis_schema_version"] == 2
+    assert values["analysis_schema_version"] == 4
     old_content = values["skill"]["content"]
     await SkillStore(session).save(
         "realtime", SaveSkill(content="新规则", change_note="修改", expected_revision=0), "admin"
@@ -177,12 +177,27 @@ async def test_source_noop_does_not_reset_and_active_job_blocks():
     await update_source(session, row, SourceSettings(enabled=True, backfill_start_at=start))
     assert row.incremental_checkpoint == {"page": 2}
     session.scalar.assert_not_awaited()
+    # 自动轮询期间仍允许立即停用，且不取消任务或重置断点。
+    await update_source(session, row, SourceSettings(enabled=False))
+    assert not row.enabled
+    assert row.incremental_checkpoint == {"page": 2}
+    session.scalar.assert_not_awaited()
     with pytest.raises(ApiError, match="未结束"):
-        await update_source(session, row, SourceSettings(enabled=False))
-    assert row.enabled
+        await update_source(
+            session, row, SourceSettings(backfill_start_at=start - timedelta(days=1))
+        )
     session.scalar.return_value = None
     await update_source(session, row, SourceSettings(backfill_start_at=start - timedelta(days=1)))
     assert row.incremental_checkpoint == {} and row.backfill_checkpoint == {}
+    realtime_checkpoint = {
+        "realtime_version": 1,
+        "high_water": start.isoformat(),
+        "coverage_ranges": [],
+    }
+    row.incremental_checkpoint = realtime_checkpoint.copy()
+    await update_source(session, row, SourceSettings(backfill_start_at=start - timedelta(days=2)))
+    assert row.incremental_checkpoint == realtime_checkpoint
+    assert row.backfill_checkpoint == {}
 
 
 def test_no_sources_never_complete():

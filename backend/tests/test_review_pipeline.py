@@ -94,6 +94,9 @@ async def test_incremental_run_preserves_previous_completed_coverage(
         def __init__(self, *args):
             pass
 
+        async def discarded_ids(self, articles):
+            return set()
+
         async def state(self):
             return state
 
@@ -129,7 +132,7 @@ async def test_incremental_run_preserves_previous_completed_coverage(
     monkeypatch.setattr(module, "CrawlStore", Store)
     monkeypatch.setattr(module, "BrowserRuntime", Browser)
     monkeypatch.setitem(module.ADAPTERS, "wallstreetcn", adapter)
-    monkeypatch.setattr(module, "utcnow", lambda: now)
+    monkeypatch.setattr("app.crawling.realtime.utcnow", lambda: now)
     service = module.CrawlService(fake_resources, None)
     monkeypatch.setattr(service, "limiter", lambda *args: None)
     if fail:
@@ -207,7 +210,11 @@ async def test_daily_failed_jobs_do_not_consume_new_work_budget(monkeypatch):
         if "FROM jobs" in sql:
             keys = next(iter(statement.compile().params.values()))
             assert len(keys) == 2  # 历史标志改变不能自动重试失败快照。
-            return uuid4() if current_day < first + timedelta(days=8) else None
+            return (
+                SimpleNamespace(id=uuid4(), status="failed")
+                if current_day < first + timedelta(days=8)
+                else None
+            )
         return None
 
     async def inputs(session, day):

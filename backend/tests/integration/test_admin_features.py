@@ -76,7 +76,7 @@ async def test_skill_api_versions_conflict_and_immutable_snapshot(
         old = await session.get(AppSetting, pin["config_hash"])
         assert (
             old.value["skill"]["content"] == "第一版\n"
-            and old.value["analysis_schema_version"] == 2
+            and old.value["analysis_schema_version"] == 4
         )
         new_pin = await CredentialStore(integration_resources).pin("realtime", session)
         assert new_pin["config_hash"] != pin["config_hash"]

@@ -56,6 +56,18 @@ class CrawlStore:
             raise CrawlError("SETTINGS_CHANGED")
         return job, state
 
+    async def discarded_ids(self, articles):
+        async with self.resources.sessions() as session:
+            return set(
+                await session.scalars(
+                    select(NewsArticle.source_item_id).where(
+                        NewsArticle.source == self.source,
+                        NewsArticle.source_item_id.in_([item.source_item_id for item in articles]),
+                        NewsArticle.content_status == "discarded",
+                    )
+                )
+            )
+
     async def save(self, articles, checkpoint, start_at, continuation=None):
         # 短事务锁定同一任务的有效租约；取消、过期或旧代次一律不能提交新闻或断点。
         async with self.resources.sessions.begin() as session:
@@ -92,6 +104,9 @@ class CrawlStore:
                     created_id = await session.scalar(statement.returning(NewsArticle.id))
                     changed_ids.append(created_id)
                     invalidated_days.add(item.published_at.astimezone(SHANGHAI).date())
+                elif existing.content_status == "discarded":
+                    # 已明确废稿的终态不能被列表重扫、临时失败或旧任务重新激活。
+                    continue
                 elif self.source == "jin10" and item.error == "PAID_CONTENT_EXCLUDED":
                     # 新规则仅将已有付费记录移出业务范围，不抹掉已保存正文或修改其版本。
                     if in_news_scope(existing):
@@ -158,6 +173,8 @@ class CrawlStore:
                 job.completed_at = utcnow()
                 job.lease_expires_at = None
                 payload = dict(self.lease.payload)
+                if checkpoint.get("realtime_version"):
+                    payload["cycle_id"] = checkpoint["cycle_id"]
                 # continuation 去重键来自保存的断点，和新闻写入在同一事务。
                 key = (
                     "crawl:continue:"

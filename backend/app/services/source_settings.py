@@ -4,6 +4,7 @@ from sqlalchemy import func, select
 from app.ai.source_weights import load_source_weight
 from app.api.errors import ApiError
 from app.api.schemas import BackfillSettings, StrictModel
+from app.crawling.realtime import REALTIME_VERSION
 from app.db.models import Job, NewsArticle
 
 ACTIVE = ("queued", "running", "waiting_human")
@@ -52,7 +53,9 @@ async def source_dto(session, row):
         "counts": {
             "articles": sum(counts.values()),
             "ready": counts.get("ready", 0),
-            "pending": sum(v for k, v in counts.items() if k not in ("ready", "restricted")),
+            "pending": sum(
+                v for k, v in counts.items() if k not in ("ready", "restricted", "discarded")
+            ),
             "restricted": counts.get("restricted", 0),
         },
     }
@@ -84,11 +87,18 @@ async def update_source(session, row, body):
     )
     if not changed:
         return
-    await ensure_idle(session, row.source)
+    changing_start = (
+        body.backfill_start_at is not None and row.backfill_start_at != body.backfill_start_at
+    )
+    # 实时任务持续轮询时仍可停用来源；已运行任务的下一次提交会校验 enabled 并停止。
+    if body.enabled is not False or changing_start:
+        await ensure_idle(session, row.source)
     if body.enabled is not None:
         row.enabled = body.enabled
     if body.backfill_start_at is not None and row.backfill_start_at != body.backfill_start_at:
         row.backfill_start_at = body.backfill_start_at
-        row.incremental_checkpoint = {}
+        # 回补设置只重置历史进度；新实时链路的高水位和覆盖证明独立保留。
+        if row.incremental_checkpoint.get("realtime_version") != REALTIME_VERSION:
+            row.incremental_checkpoint = {}
         row.backfill_checkpoint = {}
     await session.flush()

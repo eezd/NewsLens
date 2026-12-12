@@ -46,8 +46,10 @@ export const getAINewsApi = () => request<ApiResponseData<AINews[]>>({ url: "adm
 export const analyzeNewsApi = (newsIds: string[]) => request<ApiResponseData<{ job_ids: string[] }>>({ url: "admin/ai/analyses", method: "post", data: { news_ids: newsIds } })
 export interface Coverage {
   complete: boolean
-  analyses: number
-  articles: number
+  analyses: number | null
+  articles: number | null
+  selected: number
+  filtered: number | null
   enabled_sources: string[]
   scanned_sources: string[]
   pending_details: number

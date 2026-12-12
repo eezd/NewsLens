@@ -11,6 +11,8 @@ class Coverage(StrictModel):
     pending_details: int = Field(ge=0)
     restricted_articles: int = Field(ge=0)
     missing_analyses: int = Field(ge=0)
+    # 历史日报没有保存此项，不能把未知当作零。
+    filtered: int | None = Field(default=None, ge=0)
 
     @property
     def complete(self) -> bool:

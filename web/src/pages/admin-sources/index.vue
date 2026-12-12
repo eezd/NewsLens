@@ -58,7 +58,7 @@ async function save() {
     if (disposed || session !== user.getSessionVersion()) return
     sources.value = sources.value.map(item => item.source === response.data.source ? response.data : item)
     selected.value = undefined
-    message.value = "来源设置已保存；仅影响该来源，不自动创建采集任务，不删除历史数据。"
+    message.value = "来源设置已保存；启用来源将每 60 秒检查实时新文章，历史回补仍须手动启动，不删除历史数据。"
   } catch (cause) {
     if (!disposed && session === user.getSessionVersion() && !isCancel(cause)) saveError.value = isAxiosError(cause) && cause.response?.status === 409 ? "存在该来源或日报的未结束任务，请先结束或取消相关任务，再保存。" : "保存失败，请检查来源设置。未模拟成功。"
   } finally {
@@ -118,7 +118,7 @@ onBeforeUnmount(() => {
     </template>
     <section>
       <div class="section-heading">
-        <h2>新闻来源</h2><span class="muted">按来源独立配置 · 显式启动</span>
+        <h2>新闻来源</h2><span class="muted">按来源独立配置 · 启用后自动实时采集</span>
       </div><p v-if="message" role="status" class="notice">
         {{ message }}
       </p><div class="source-grid">
@@ -127,7 +127,13 @@ onBeforeUnmount(() => {
             <span class="badge" :class="item.adapter_ready ? 'success' : 'warning'">{{ item.adapter_ready ? '适配器就绪' : '适配器未就绪' }}</span><span>登录：{{ item.login_state }}</span>
           </div><p class="source-description">
             {{ item.status_message || '暂无额外状态信息' }}
-          </p><div class="counts">
+          </p><details v-if="item.incremental_checkpoint?.coverage_gaps?.length" class="notice warning">
+            <summary>曾发现实时覆盖缺口（{{ item.incremental_checkpoint.coverage_gaps.length }} 段）</summary>
+            <p v-for="(gap, index) in item.incremental_checkpoint.coverage_gaps" :key="index">
+              {{ shanghaiTime(gap[0]) }} — {{ shanghaiTime(gap[1]) }}
+            </p>
+            <p>官网可见窗口未衔接；记录不会自动当作已补齐，日报仍按实际覆盖证明判定。</p>
+          </details><div class="counts">
             <div><b>{{ item.counts.articles }}</b><span>原文</span></div><div><b>{{ item.counts.ready }}</b><span>完整正文</span></div><div><b>{{ item.counts.pending }}</b><span>待补</span></div><div><b>{{ item.counts.restricted }}</b><span>受限</span></div>
           </div><dl><div><dt>AI 来源权重</dt><dd>{{ item.weight }} / 10</dd></div><div><dt>回补起点</dt><dd>{{ shanghaiTime(item.backfill_start_at) }}</dd></div><div><dt>最近成功</dt><dd>{{ item.last_success_at ? shanghaiTime(item.last_success_at) : '尚无成功记录' }}</dd></div></dl><el-button @click="edit(item)">
             设置 {{ sourceName(item.source) }}
@@ -143,7 +149,7 @@ onBeforeUnmount(() => {
     </section>
     <CrawlingPanel :enabled-sources="sources.filter(item => item.enabled).map(item => item.source)" />
     <aside class="notice warning">
-      设置不会自动启动采集。停用来源不会删除历史新闻、分析或日报。存在未结束的相关采集或日报任务时，服务端将拒绝修改启停与回补起点；AI 来源权重可独立保存。
+      启用来源后，worker 每 60 秒检查实时增量；首轮仅最新窗口，历史回补始终手动触发。停用不删除历史数据且可在采集中保存；修改回补起点仍须相关任务结束。AI 来源权重可独立保存。
     </aside>
   </div>
   <SourceWeightSettings v-if="weightSource" :key="weightSource.source" :source="weightSource.source" :initial-weight="weightSource.weight" @close="weightSource = undefined" @saved="weightSaved" />
@@ -155,7 +161,7 @@ onBeforeUnmount(() => {
       </el-form-item><el-form-item label="回补起点（北京时间 UTC+8）">
         <el-input v-model="startAt" type="datetime-local" aria-label="回补起点" step="1" />
       </el-form-item><p class="muted">
-        仅修改该来源。向后调整不删除历史数据；不会自动入队。
+        仅修改该来源。启用后自动检查实时新文章；向后调整起点不删除数据，也不自动启动历史回补。
       </p><p v-if="saveError" role="alert" class="notice error">
         {{ saveError }}
       </p><el-button type="primary" native-type="submit" :loading="saving" :disabled="!startAt">

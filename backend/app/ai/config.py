@@ -196,7 +196,7 @@ class CredentialStore:
             return None
         # 不可变配置版本和 SKILL 内容随任务固定；换配置不篡改已排队任务。
         skill = await SkillStore(session).skill(purpose)
-        schema = {"analysis_schema_version": 2} if purpose == "realtime" else {}
+        schema = {"analysis_schema_version": 4} if purpose == "realtime" else {}
         version = digest(
             [value["config_hash"], skill.hash, schema]
             if schema

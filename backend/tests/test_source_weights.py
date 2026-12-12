@@ -148,7 +148,15 @@ async def test_daily_retains_weights_at_every_level_and_checks_snapshot(
             "analysis_id": row["analysis_id"],
             "source_weight": row["source_weight"],
             "source": "cls",
-            "result": {},
+            "published_at": "2026-12-01T00:00:00+08:00",
+            "result": {
+                "title": "测试事件",
+                "summary": "摘要",
+                "key_points": ["事实"],
+                "impact": [],
+                "uncertainties": [],
+                "tags": [],
+            },
         }
         for row in snapshot
     ]
@@ -182,8 +190,9 @@ async def test_daily_retains_weights_at_every_level_and_checks_snapshot(
     instance = AIService(resources, queue)
     requests = []
 
-    async def complete(system, text):
+    async def complete(system, text, *, budget):
         data = json.loads(text)
+        assert (budget.tokens, budget.seconds) == ((16384, 300) if data["final"] else (12288, 240))
         requests.append(data)
         assert "不代表事实可信度" in system
         keys = sorted(key for node in data["inputs"] for key in node["analysis_ids"])
@@ -224,6 +233,7 @@ async def test_daily_retains_weights_at_every_level_and_checks_snapshot(
     if weight_changed:
         assert str(error.value) == "REPORT_INPUT_CHANGED"
     assert len(requests) == 3
+    assert [request["final"] for request in requests] == [False, False, True]
     assert requests[-1]["inputs"][0]["source_weights"] == {ids[0]: 1}
     assert requests[-1]["inputs"][1]["source_weights"] == {ids[1]: 10}
     for call in queue.progress.call_args_list:
@@ -270,10 +280,10 @@ async def test_restored_weight_schedules_new_generation_but_not_same_generation_
             return SimpleNamespace(input_hash=digest(changed))
         if "FROM jobs" in sql:
             keys = statement.compile().params["dedupe_key_1"]
-            return next((jobs[k].id for k in keys if k in jobs), None)
+            return next((jobs[k] for k in keys if k in jobs), None)
         raise AssertionError(sql)
 
-    session = SimpleNamespace(scalar=scalar, scalars=AsyncMock())
+    session = SimpleNamespace(scalar=scalar, scalars=AsyncMock(), execute=AsyncMock())
 
     @asynccontextmanager
     async def opened():
@@ -306,3 +316,88 @@ async def test_restored_weight_schedules_new_generation_but_not_same_generation_
     await service.tick()
     queue.enqueue.assert_not_awaited()
     assert len(jobs) == 3
+
+
+@pytest.mark.parametrize("status", ["succeeded", "failed", "cancelled"])
+async def test_filtered_late_arrival_only_restores_successful_report(monkeypatch, status):
+    from app.ai import service as module
+    from app.api.errors import ApiError
+
+    day = date(2026, 12, 8)
+    start, _ = day_window(day)
+    monkeypatch.setattr(module, "utcnow", lambda: datetime(2026, 12, 9, 6, tzinfo=UTC))
+    pin = {"config_hash": "a" * 64, "skill_hash": "b" * 64}
+    key = str(uuid4())
+    snapshot = [{"analysis_id": key}]
+    job = SimpleNamespace(id=uuid4(), status=status)
+    item = {"text": "事实", "analysis_ids": [key]}
+    report = SimpleNamespace(
+        is_current=False,
+        input_snapshot=snapshot,
+        result={
+            "title": "日报",
+            "overview": "概要",
+            "risks": [],
+            "sections": [{"heading": "市场", "items": [item]}],
+        },
+    )
+    coverage = Coverage(
+        enabled_sources=["cls"],
+        scanned_sources=["cls"],
+        pending_details=0,
+        restricted_articles=0,
+        missing_analyses=0,
+        filtered=1,
+    )
+    monkeypatch.setattr(module, "report_inputs", AsyncMock(return_value=(coverage, snapshot, [])))
+
+    async def scalar(statement):
+        sql = str(statement)
+        if "min(" in sql:
+            return start
+        if "FROM jobs" in sql:
+            return job
+        assert "FROM daily_reports" in sql
+        if "FOR UPDATE" in sql:
+            assert "daily_reports.input_hash =" in sql and "daily_reports.config_hash =" in sql
+            assert "daily_reports.skill_hash =" in sql
+            return report
+        return None
+
+    session = SimpleNamespace(scalar=scalar, scalars=AsyncMock(), execute=AsyncMock())
+
+    @asynccontextmanager
+    async def opened():
+        yield session
+
+    queue = SimpleNamespace(enqueue=AsyncMock())
+    resources = SimpleNamespace(sessions=SimpleNamespace(begin=opened))
+    service = AIService(resources, queue)
+    service.credentials = SimpleNamespace(
+        current=AsyncMock(
+            side_effect=lambda purpose, **_: None if purpose == "realtime" else {"enabled": True}
+        ),
+        pin=AsyncMock(return_value=pin),
+    )
+    await service.tick()
+    assert report.is_current == (status == "succeeded")
+    if report.is_current:
+        assert report.coverage["filtered"] == 1
+    report.is_current = False
+    assert await module.enqueue_daily(resources, queue, session, day, pinned=pin) == job.id
+    assert report.is_current == (status == "succeeded")
+    queue.enqueue.assert_not_awaited()
+    if status != "succeeded":
+        return
+
+    report.is_current = False
+    coverage.missing_analyses = 1
+    assert await module.enqueue_daily(resources, queue, session, day, snapshot, pinned=pin) is None
+    assert not report.is_current
+    coverage.missing_analyses = 0
+    item["analysis_ids"] = [str(uuid4())]
+    await service.tick()
+    with pytest.raises(ApiError):
+        await module.enqueue_daily(resources, queue, session, day, pinned=pin)
+    assert not report.is_current
+    queue.enqueue.assert_not_awaited()

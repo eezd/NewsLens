@@ -42,6 +42,9 @@ async def test_jin10_collection_never_constructs_browser_and_upgrades_checkpoint
             self.historical = mode == "backfill"
             self.column = "backfill_checkpoint" if self.historical else "incremental_checkpoint"
 
+        async def discarded_ids(self, articles):
+            return set()
+
         async def state(self):
             return state
 
@@ -130,7 +133,11 @@ async def test_jin10_collection_never_constructs_browser_and_upgrades_checkpoint
         checkpoint = saved[-1][1]
         assert checkpoint["adapter_version"] == ADAPTER_VERSION
         assert "old" not in checkpoint["page_hashes"]
-        assert completed_ranges(checkpoint)[0][0] == start
+        if mode == "backfill":
+            assert completed_ranges(checkpoint)[0][0] == start
+        else:
+            assert completed_ranges(checkpoint) == []
+            assert checkpoint["realtime_version"] == 1
         assert "page=1" in calls[0]
     assert saved and saved[0][0][0].status == "ready"
     no_browser.assert_not_called()
@@ -195,6 +202,7 @@ async def test_http_empty_and_repeated_pages_do_not_fake_coverage(
         column="backfill_checkpoint",
         state=AsyncMock(return_value=state),
         save=AsyncMock(),
+        discarded_ids=AsyncMock(return_value=set()),
         error=AsyncMock(),
     )
     monkeypatch.setattr(module, "CrawlStore", lambda *_: store)

@@ -21,16 +21,63 @@ class NewsAnalysisResult(StrictModel):
 Category = Literal["macro", "markets", "policy", "crypto", "business", "other"]
 
 
+class EventIdentity(StrictModel):
+    subject: str = Field(min_length=1, max_length=160)
+    action: str = Field(min_length=1, max_length=160)
+    object: str = Field(min_length=1, max_length=160)
+    time: str = Field(max_length=80)
+
+
+EventStage = Literal["confirmed", "forecast", "planned", "rumor", "denied", "unknown"]
+
+
+class ReadableEvent(EventIdentity):
+    stage: EventStage | None = None
+
+
+class EventV4(EventIdentity):
+    stage: EventStage
+
+
 class ReadableNewsAnalysisResult(NewsAnalysisResult):
     # 历史结果允许缺省；已出现的值仍必须符合严格契约。
     importance: int | None = Field(default=None, ge=1, le=10, strict=True)
     category: Category | None = None
+    keywords: list[str] = Field(default_factory=list)
+    event: ReadableEvent | None = None
+    content_importance: int | None = Field(default=None, ge=1, le=10, strict=True)
 
 
 class NewsAnalysisResultV2(NewsAnalysisResult):
     importance: int = Field(ge=1, le=10, strict=True)
     category: Category
 
+
+class NewsAnalysisResultV3(NewsAnalysisResultV2):
+    keywords: list[str] = Field(min_length=3, max_length=8)
+    event: EventIdentity
+    content_importance: int = Field(ge=1, le=10, strict=True)
+
+
+class NewsAnalysisResultV4(NewsAnalysisResultV3):
+    keywords: list[str] = Field(min_length=3, max_length=6)
+    event: EventV4
+
+
+ANALYSIS_CONTRACT_V3 = """
+仅输出一个JSON对象：title、summary非空字符串；key_points、impact、uncertainties、tags、
+keywords为字符串数组，keywords为3–8个具体关键词；importance和content_importance为1–10整数；
+category为macro/markets/policy/crypto/business/other；event含subject/action/object非空字符串及
+ time字符串（未知为空）。importance=round(0.8*content_importance+0.2*source_weight)。禁止额外字段。
+"""
+
+ANALYSIS_CONTRACT_V4 = """
+仅输出一个JSON对象：title、summary非空字符串；key_points、impact、uncertainties、tags、
+keywords为字符串数组，keywords为3–6个具体关键词；importance和content_importance为1–10整数；
+category为macro/markets/policy/crypto/business/other；event含subject/action/object非空字符串、
+time字符串（未知为空）及主事件stage（confirmed已发生、forecast预测、planned计划、rumor传闻、
+denied否认、unknown不明）。importance=round(0.8*content_importance+0.2*source_weight)。禁止额外字段。
+"""
 
 ANALYSIS_CONTRACT = """
 必须仅输出一个 JSON 对象：title、summary 为非空字符串；key_points、impact、

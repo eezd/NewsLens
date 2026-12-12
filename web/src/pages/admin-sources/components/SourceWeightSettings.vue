@@ -38,7 +38,7 @@ async function save() {
         <el-input-number v-model="weight" :min="1" :max="10" :precision="0" aria-label="AI 来源权重" />
       </el-form-item>
       <p class="notice">
-        权重越高，AI 按 SKILL 生成逐条分析和日报时越应关注该来源；不代表事实可信度，也不省略低权重新闻。
+        最终星级按金融内容分 80%、来源权重 20% 四舍五入。星级不超过 4 不公开；内容分不超过 4 也不入日报。权重不代表事实可信度。
       </p>
       <p class="muted">
         仅影响后续 AI 生成，不改变采集启停、回补、请求限流、任务优先级或模型配置。已有逐条分析不自动重做；日报按当前权重生成并校验输入快照。

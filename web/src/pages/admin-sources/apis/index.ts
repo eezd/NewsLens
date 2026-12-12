@@ -20,6 +20,7 @@ export interface SourceState {
   login_state: string
   last_success_at: string | null
   status_message: string
+  incremental_checkpoint?: { coverage_gaps?: [string, string][] }
   counts: { articles: number, ready: number, pending: number, restricted: number }
 }
 export interface RateLimitSettings {

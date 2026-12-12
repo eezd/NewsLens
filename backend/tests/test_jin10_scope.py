@@ -107,6 +107,9 @@ async def test_all_paid_pages_advance_to_floor_without_missing_detail_blocker(mo
         def __init__(self, *args):
             pass
 
+        async def discarded_ids(self, articles):
+            return set()
+
         async def state(self):
             return state
 

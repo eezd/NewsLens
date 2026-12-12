@@ -48,6 +48,7 @@ class JobStatus(StrEnum):
 class CrawlIncrementalPayload(StrictModel):
     kind: Literal["crawl_incremental"] = "crawl_incremental"
     source: Source
+    cycle_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
 
 class CrawlBackfillPayload(StrictModel):

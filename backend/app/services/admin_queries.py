@@ -5,6 +5,7 @@ from typing import Literal
 
 from sqlalchemy import String, and_, case, cast, func, select
 
+from app.ai.packages import visible_analysis_clause
 from app.ai.service import report_inputs
 from app.ai.skills import ReadableNewsAnalysisResult
 from app.api.errors import ApiError
@@ -14,7 +15,15 @@ from app.services.news_scope import news_scope_clause
 from app.services.public import analysis_dto, safe_source_url
 
 AnalysisStatus = Literal[
-    "missing_content", "unanalysed", "queued", "running", "analysed", "failed", "cancelled"
+    "discarded",
+    "low_weight",
+    "missing_content",
+    "unanalysed",
+    "queued",
+    "running",
+    "analysed",
+    "failed",
+    "cancelled",
 ]
 STATUSES = ("queued", "running", "waiting_human", "succeeded", "failed", "cancelled")
 
@@ -130,12 +139,14 @@ def news_query():
         .scalar_subquery()
     )
     state = case(
+        (NewsArticle.content_status == "discarded", "discarded"),
         (
             (NewsArticle.content_status != "ready")
             | NewsArticle.body_text.is_(None)
             | (NewsArticle.body_text == ""),
             "missing_content",
         ),
+        (NewsAnalysis.id.is_not(None) & ~visible_analysis_clause(), "low_weight"),
         (NewsAnalysis.id.is_not(None), "analysed"),
         (Job.status.in_(("queued", "running", "failed", "cancelled")), Job.status),
         else_="unanalysed",
@@ -155,7 +166,7 @@ def news_query():
             ),
         )
         .outerjoin(Job, Job.id == latest)
-        .where(news_scope_clause())
+        .where(news_scope_clause(include_discarded=True))
     )
     return query, state
 
@@ -180,6 +191,11 @@ def news_dto(article, analysis, job, state, *, detail=False):
         "latest_job": job_dto(job, source=article.source) if job else None,
     }
     if detail:
+        data["discard_reason"] = (
+            article.raw_payload.get("discard_reason")
+            if article.content_status == "discarded"
+            else None
+        )
         data["body_text"] = article.body_text
         data["analysis"] = (
             {
@@ -265,8 +281,9 @@ async def coverage_dto(session, day):
     return {
         **coverage.model_dump(mode="json"),
         "complete": coverage.complete,
-        "analyses": len(snapshot),
-        "articles": len(snapshot) + coverage.missing_analyses,
+        "selected": len(snapshot),
+        "analyses": len(snapshot) + (coverage.filtered or 0),
+        "articles": len(snapshot) + (coverage.filtered or 0) + coverage.missing_analyses,
         "due": due,
         "blockers": blockers,
         "can_generate": due and coverage.complete and bool(snapshot) and enabled,
@@ -308,16 +325,21 @@ async def reports_page(session, page, page_size, date_from=None, date_to=None):
             state = "not_due"
         elif not coverage["complete"]:
             state = "incomplete"
-        elif not coverage["analyses"]:
+        elif not coverage["selected"]:
             state = "empty"
         if report:
             # 已发布记录展示发布时的来源覆盖，不把当前开关改写成历史事实。
+            selected = len(report.input_snapshot)
+            filtered = report.coverage.get("filtered")
+            total = selected + filtered if filtered is not None else None
             coverage = {
                 **coverage,
                 **report.coverage,
                 "complete": True,
-                "analyses": len(report.input_snapshot),
-                "articles": len(report.input_snapshot),
+                "selected": selected,
+                "filtered": filtered,
+                "analyses": total,
+                "articles": total,
                 "blockers": [],
                 "can_generate": False,
             }

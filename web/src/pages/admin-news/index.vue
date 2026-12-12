@@ -5,7 +5,7 @@ import { analyzeNewsApi, retryAIJobApi } from "@@/apis/admin/ai"
 import AnalysisBody from "@@/components/AnalysisBody.vue"
 import { usePageRequest } from "@@/composables/usePageRequest"
 import { categoryName, NEWS_CATEGORIES, NEWS_SOURCES, safeNewsUrl, shanghaiTime, sourceName } from "@@/utils/news"
-import { getNewsApi, getNewsDetailApi } from "./apis"
+import { discardNewsApi, getNewsApi, getNewsDetailApi } from "./apis"
 
 const filters = reactive({ q: "", source: "", date_from: "", date_to: "", category: "", analysis_status: "" })
 const page = ref(1)
@@ -15,9 +15,10 @@ const request = usePageRequest()
 const operation = usePageRequest()
 const previewRequest = usePageRequest()
 const preview = ref<NewsDetail>()
+const discardReason = ref("")
 const visible = ref(false)
 const message = ref("")
-const statuses: Record<string, string> = { missing_content: "正文未齐", unanalysed: "待分析", queued: "已排队", running: "分析中", analysed: "已分析", failed: "分析失败", cancelled: "已取消" }
+const statuses: Record<string, string> = { low_weight: "低权重（已隐藏）", discarded: "废稿", missing_content: "正文未齐", unanalysed: "待分析", queued: "已排队", running: "分析中", analysed: "已分析", failed: "分析失败", cancelled: "已取消" }
 function load() {
   selected.value = []
   data.value = undefined
@@ -29,8 +30,18 @@ function search() {
 }
 function open(id: string) {
   preview.value = undefined
+  discardReason.value = ""
   visible.value = true
   void previewRequest.run(() => getNewsDetailApi(id), value => preview.value = value, "新闻详情读取失败")
+}
+function discard() {
+  if (!preview.value || !discardReason.value.trim() || operation.loading.value) return
+  const id = preview.value.id
+  void operation.run(() => discardNewsApi(id, discardReason.value.trim()), () => {
+    visible.value = false
+    message.value = "已确认废稿；原文及原因保留，不再补抓、分析或计为日报正文缺口。"
+    void load()
+  }, "废稿操作失败，未模拟成功")
 }
 function submit(ids: string[]) {
   if (!ids.length || ids.length > 100 || operation.loading.value) return
@@ -102,7 +113,7 @@ onMounted(load)
             查看详情 →
           </el-button><el-button v-if="item.latest_job?.actions.retry" text :disabled="operation.loading.value" @click="retry(item)">
             显式重试
-          </el-button><el-button v-else-if="item.analysis_status !== 'analysed'" text :disabled="item.content_status !== 'ready' || ['queued', 'running'].includes(item.analysis_status) || operation.loading.value" @click="submit([item.id])">
+          </el-button><el-button v-else-if="!['analysed', 'low_weight'].includes(item.analysis_status)" text :disabled="item.content_status !== 'ready' || ['queued', 'running'].includes(item.analysis_status) || operation.loading.value" @click="submit([item.id])">
             提交分析
           </el-button>
         </footer>
@@ -136,7 +147,16 @@ onMounted(load)
         <summary>原始正文（纯文本）</summary><p class="raw-body">
           {{ preview.body_text || '正文暂不可用或受限。' }}
         </p>
-      </details><a v-if="safeNewsUrl(preview.canonical_url)" :href="safeNewsUrl(preview.canonical_url)" target="_blank" rel="noopener noreferrer">前往原文 ↗</a>
+      </details><p v-if="preview.content_status === 'discarded'" class="notice">
+        废稿原因：{{ preview.discard_reason }}
+      </p>
+      <form v-else class="notice" @submit.prevent="discard">
+        <p>仅对已确认删除、下架或经管理员确认不再使用的文章标记废稿。HTTP 500、超时不代表废稿；确认后保留元数据和原因，不再参与分析与日报。</p>
+        <el-input v-model="discardReason" aria-label="废稿原因" placeholder="请填写已核实的废稿原因" maxlength="500" />
+        <el-button native-type="submit" type="danger" :disabled="!discardReason.trim() || operation.loading.value">
+          确认标记废稿
+        </el-button>
+      </form><a v-if="safeNewsUrl(preview.canonical_url)" :href="safeNewsUrl(preview.canonical_url)" target="_blank" rel="noopener noreferrer">前往原文 ↗</a>
     </template>
   </el-dialog>
 </template>

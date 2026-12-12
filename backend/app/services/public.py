@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import HttpUrl, TypeAdapter
 from sqlalchemy import select
 
+from app.ai.packages import event_key, unique_text, visible_analysis_clause
 from app.ai.skills import DailyReportResult, ReadableNewsAnalysisResult
 from app.api.errors import ApiError
 from app.core.time import SHANGHAI, day_window
@@ -14,7 +15,13 @@ from app.services.reports import Coverage
 
 
 async def current_analyses(
-    session, start=None, end=None, analysis_id: UUID | None = None, *, limit: int | None = None
+    session,
+    start=None,
+    end=None,
+    analysis_id: UUID | None = None,
+    *,
+    limit: int | None = None,
+    include_low_weight: bool = False,
 ):
     if limit is not None:
         # 应用查询联结，不创建数据库视图、外键或 ORM relationship。
@@ -31,6 +38,8 @@ async def current_analyses(
             .order_by(NewsArticle.published_at.desc(), NewsAnalysis.id.desc())
             .limit(limit)
         )
+        if not include_low_weight:
+            statement = statement.where(visible_analysis_clause())
         if analysis_id is not None:
             statement = statement.where(NewsAnalysis.id == analysis_id)
         if start is not None:
@@ -41,6 +50,8 @@ async def current_analyses(
     statement = select(NewsAnalysis).where(
         NewsAnalysis.status == "published", NewsAnalysis.is_current.is_(True)
     )
+    if not include_low_weight:
+        statement = statement.where(visible_analysis_clause())
     if analysis_id:
         statement = statement.where(NewsAnalysis.id == analysis_id)
     if start is not None:
@@ -103,6 +114,38 @@ def analysis_dto(analysis: NewsAnalysis, article: NewsArticle) -> dict:
     }
 
 
+def analysis_groups(pairs):
+    groups = {}
+    for analysis, article in pairs:
+        key = (
+            article.published_at.astimezone(SHANGHAI).date(),
+            *event_key(analysis.result, analysis.id),
+        )
+        groups.setdefault(key, []).append((analysis, article))
+    return list(groups.values())
+
+
+def event_dto(group):
+    primary = max(
+        group,
+        key=lambda pair: (
+            pair[0].result.get("importance") or 5,
+            pair[1].published_at,
+            str(pair[0].id),
+        ),
+    )
+    dto = analysis_dto(*primary)
+    if len(group) == 1:
+        return dto
+    result = dict(dto["result"])
+    result["summary"] = "\n".join(unique_text(a.result["summary"] for a, _ in group))
+    for field in ("key_points", "impact", "uncertainties", "tags", "keywords"):
+        result[field] = unique_text(v for a, _ in group for v in a.result.get(field, []))
+    dto["result"] = result
+    dto["packages"] = [analysis_dto(a, n) for a, n in group]
+    return dto
+
+
 def visible_report(report: DailyReport) -> bool:
     return (
         report.status == "published"
@@ -120,8 +163,8 @@ async def calendar_data(session, month: str) -> dict:
     _, end = day_window(date(year, number, length))
     pairs = await current_analyses(session, start, end)
     counts: dict[date, int] = {}
-    for _, article in pairs:
-        day = article.published_at.astimezone(SHANGHAI).date()
+    for group in analysis_groups(pairs):
+        day = group[0][1].published_at.astimezone(SHANGHAI).date()
         counts[day] = counts.get(day, 0) + 1
     reports = (
         await session.scalars(

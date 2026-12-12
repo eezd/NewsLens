@@ -89,19 +89,27 @@ async def test_redirect_and_safe_retry_each_take_a_slot(monkeypatch):
 
 async def test_wallstreet_fulltext_and_paid_preview():
     http = SimpleNamespace(
-        get=AsyncMock(
-            return_value=(
-                "url",
-                b'<article><header><h1>Title</h1></header><section class="article">'
-                b"<p>Full body</p><script>bad</script></section></article>",
-            )
+        json=AsyncMock(
+            return_value={
+                "code": 20000,
+                "data": {
+                    "id": 12,
+                    "title": "Title",
+                    "content": "<p>Full body</p><script>bad</script>",
+                    "is_need_pay": False,
+                    "is_priced": False,
+                    "is_trial": False,
+                    "unshow_content_short": False,
+                },
+            }
         )
     )
     item = await WallstreetAdapter().detail(http, None, article())
     assert item.status == "ready" and item.body == "Full body"
     item.status = "restricted"
     await WallstreetAdapter().detail(http, None, item)
-    assert http.get.await_count == 1 and item.error == "PAID_CONTENT"
+    assert http.json.await_count == 1 and item.error == "PAID_CONTENT"
+    http.json.assert_awaited_once_with("https://api.wscn.net/apiv1/content/articles/12?extract=1")
 
 
 def test_supported_sources_match_adapters_and_allowed_hosts():

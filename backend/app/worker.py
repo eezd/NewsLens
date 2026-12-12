@@ -10,6 +10,7 @@ from app.ai.service import AIService
 from app.core.config import Settings
 from app.core.logging import configure_logging
 from app.core.time import utcnow
+from app.crawling.realtime import RealtimeScheduler
 from app.crawling.service import make_queue
 from app.crawling.transport import CrawlError
 from app.db.session import resources_context
@@ -64,8 +65,9 @@ async def run(*, once: bool = False) -> None:
 
     loop.add_signal_handler(signal.SIGTERM, terminate)
     async with resources_context(Settings()) as resources:
-        # 采集仍显式入队；AI 补漏仅在管理员已测试并启用配置后运行。
+        # 自动采集仅安排增量；历史回补仍须管理员显式入队。
         queue = make_queue(resources)
+        scheduler = RealtimeScheduler(resources, queue)
         ai = AIService(resources, queue)
         last_ai_tick = loop.time() - 15
 
@@ -96,6 +98,14 @@ async def run(*, once: bool = False) -> None:
                     return
                 try:
                     await asyncio.wait_for(stop.wait(), timeout=1)
+                except TimeoutError:
+                    pass
+
+        async def collection_loop():
+            while not stop.is_set():
+                await scheduler.tick()
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=15)
                 except TimeoutError:
                     pass
 
@@ -145,7 +155,12 @@ async def run(*, once: bool = False) -> None:
             for lane in (["all"] if once else ["general", "login"])
         ]
         if not once:
-            lanes.append(asyncio.create_task(analysis_loop()))
+            lanes.extend(
+                [
+                    asyncio.create_task(analysis_loop()),
+                    asyncio.create_task(collection_loop()),
+                ]
+            )
         stopped = asyncio.create_task(stop.wait())
         try:
             done, _ = await asyncio.wait(

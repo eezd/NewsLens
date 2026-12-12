@@ -64,6 +64,15 @@ async def mock_upstream(unused_tcp_port):
                     "uncertainties": [],
                     "tags": [],
                     "importance": 5,
+                    "content_importance": 5,
+                    "keywords": ["市场", "指数", "上涨"],
+                    "event": {
+                        "subject": "指数",
+                        "action": "上涨",
+                        "object": "点位",
+                        "time": "",
+                        "stage": "confirmed",
+                    },
                     "category": "markets",
                 }
         return web.json_response(
@@ -325,6 +334,47 @@ async def test_analysis_and_daily_publish_through_fenced_jobs(integration_resour
         assert report.result["sections"][0]["items"][0]["analysis_ids"] == [
             snapshot[0]["analysis_id"]
         ]
+        report_id = report.id
+    # 晚到的低价值新闻完成后，恢复原报告而不增加任务或请求。
+    request_count = len(calls)
+    async with integration_resources.sessions.begin() as session:
+        report = await session.get(DailyReport, report_id)
+        report.is_current = False
+        late = NewsArticle(
+            source="cls",
+            source_item_id="ai-late",
+            title="任职",
+            canonical_url="https://www.cls.cn/detail/ai-late",
+            body_text="新闻正文",
+            published_at=start + timedelta(hours=4),
+            content_status="ready",
+        )
+        session.add(late)
+        await session.flush()
+        session.add(
+            NewsAnalysis(
+                news_id=late.id,
+                news_revision=late.revision,
+                skill_hash="a" * 64,
+                config_hash="b" * 64,
+                model_id="test",
+                reasoning_effort="off",
+                result={**analysis.result, "importance": 5, "content_importance": 4},
+                status="published",
+                is_current=True,
+            )
+        )
+    async with integration_resources.sessions.begin() as session:
+        assert await enqueue_daily(integration_resources, queue, session, day) == daily_id
+    async with integration_resources.sessions() as session:
+        report = await session.get(DailyReport, report_id)
+        assert report.is_current and report.coverage["filtered"] == 1
+        assert report.input_snapshot == snapshot
+        jobs = await session.scalar(
+            select(func.count()).select_from(Job).where(Job.kind == "build_daily_report")
+        )
+        assert jobs == 1
+    assert len(calls) == request_count
     assert all(call["authorization"] == "Bearer secret-upstream-key" for call in calls)
 
 

@@ -1,4 +1,5 @@
 import json
+import re
 from dataclasses import dataclass
 
 import aiohttp
@@ -7,6 +8,20 @@ from app.ai.config import AIConfig, AIError
 
 MAX_INPUT_CHARS = 60000
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+# SSE重复携带事件字段，线上的总传输预算与单事件/最终结果大小分开。
+MAX_STREAM_BYTES = 16 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class RequestBudget:
+    tokens: int
+    seconds: int
+
+
+PROBE = RequestBudget(8192, 180)
+REALTIME = RequestBudget(4096, 120)
+DAILY_BATCH = RequestBudget(12288, 240)
+DAILY_FINAL = RequestBudget(16384, 300)
 
 
 @dataclass(frozen=True)
@@ -16,7 +31,9 @@ class Completion:
     reasoning_seen: bool
 
 
-def payload(config: AIConfig, system: str, user: str) -> tuple[str, dict]:
+def payload(
+    config: AIConfig, system: str, user: str, *, budget: RequestBudget = PROBE
+) -> tuple[str, dict]:
     if len(system) + len(user) > MAX_INPUT_CHARS:
         raise AIError("INPUT_TOO_LARGE")
     effort = "none" if config.reasoning_effort == "off" else config.reasoning_effort
@@ -24,10 +41,11 @@ def payload(config: AIConfig, system: str, user: str) -> tuple[str, dict]:
     if config.protocol == "openai_responses":
         return "/responses", {
             **common,
+            "stream": True,
             "store": False,
             "instructions": system,
             "input": [{"role": "user", "content": user}],
-            "max_output_tokens": 8192,
+            "max_output_tokens": budget.tokens,
             "reasoning": {"effort": effort},
         }
     messages = [{"role": "user", "content": user}]
@@ -35,7 +53,7 @@ def payload(config: AIConfig, system: str, user: str) -> tuple[str, dict]:
         return "/chat/completions", {
             **common,
             "messages": [{"role": "system", "content": system}, *messages],
-            "max_tokens": 8192,
+            "max_tokens": budget.tokens,
             "reasoning_effort": effort,
         }
     thinking = {"type": "disabled"} if effort == "none" else {"type": "adaptive"}
@@ -43,7 +61,7 @@ def payload(config: AIConfig, system: str, user: str) -> tuple[str, dict]:
         **common,
         "system": system,
         "messages": messages,
-        "max_tokens": 8192,
+        "max_tokens": budget.tokens,
         "thinking": thinking,
     }
     if effort != "none":
@@ -112,6 +130,78 @@ def parse(config: AIConfig, data: dict) -> Completion:
     return Completion(text, clean, reasoning)
 
 
+class ResponseStream:
+    """逐事件消费SSE，仅保存完成结果，不累计delta或思考文本。"""
+
+    def __init__(self, config: AIConfig):
+        self.config = config
+        self.pending = b""
+        self.fields = []
+        self.event_size = 0
+        self.total = 0
+        self.completed = None
+
+    def feed(self, chunk: bytes, *, final=False):
+        self.total += len(chunk)
+        if self.total > MAX_STREAM_BYTES:
+            raise AIError("RESPONSE_TOO_LARGE")
+        raw = self.pending + chunk
+        start = 0
+        for match in re.finditer(rb"\r\n|\r|\n", raw):
+            # 块尾CR可能是下一块CRLF的前半部分。
+            if not final and match.group() == b"\r" and match.end() == len(raw):
+                break
+            line = raw[start : match.start()]
+            self.event_size += match.end() - start
+            if self.event_size > MAX_RESPONSE_BYTES:
+                raise AIError("RESPONSE_TOO_LARGE")
+            start = match.end()
+            if line:
+                if line.startswith(b"data:"):
+                    self.fields.append(line[5:].removeprefix(b" ").decode("utf-8"))
+            else:
+                self.event_size = 0
+                if self.fields:
+                    value, self.fields = "\n".join(self.fields), []
+                    self.event(value)
+        self.pending = raw[start:]
+        if self.event_size + len(self.pending) > MAX_RESPONSE_BYTES:
+            raise AIError("RESPONSE_TOO_LARGE")
+
+    def event(self, value):
+        if value == "[DONE]":
+            return
+        event = json.loads(value)
+        if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+            raise AIError("INVALID_RESPONSE")
+        kind = event["type"]
+        if kind in ("error", "response.failed", "response.incomplete"):
+            raise AIError("INCOMPLETE_RESPONSE")
+        item = event.get("item")
+        if self.config.reasoning_effort == "off" and (
+            kind.startswith("response.reasoning")
+            or isinstance(item, dict)
+            and item.get("type") == "reasoning"
+        ):
+            raise AIError("THINKING_NOT_DISABLED")
+        if kind == "response.completed":
+            if self.completed is not None or not isinstance(event.get("response"), dict):
+                raise AIError("INVALID_RESPONSE")
+            self.completed = event["response"]
+
+    def finish(self):
+        self.feed(b"", final=True)
+        if self.completed is None or self.pending or self.fields:
+            raise AIError("INCOMPLETE_RESPONSE")
+        return self.completed
+
+
+def parse_response_stream(config: AIConfig, raw: bytes) -> dict:
+    stream = ResponseStream(config)
+    stream.feed(raw)
+    return stream.finish()
+
+
 class AIClient:
     def __init__(self, config: AIConfig, key: str):
         self.config = config
@@ -122,11 +212,13 @@ class AIClient:
             return {"x-api-key": self.key, "anthropic-version": "2023-06-01"}
         return {"Authorization": "Bearer " + self.key}
 
-    async def request(self, method: str, path: str, *, body=None, params=None):
+    async def request(
+        self, method: str, path: str, *, body=None, params=None, budget: RequestBudget = PROBE
+    ):
         try:
             # POST 不自动重试，避免超时后重复计费。拒绝重定向，认证头不跨站。
             async with aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=180, connect=10), trust_env=False
+                timeout=aiohttp.ClientTimeout(total=budget.seconds, connect=10), trust_env=False
             ) as session:
                 async with session.request(
                     method,
@@ -143,13 +235,26 @@ class AIClient:
                             429: "UPSTREAM_RATE_LIMITED",
                         }.get(response.status, "UPSTREAM_REJECTED_REQUEST")
                         raise AIError(code)
+                    stream = None
+                    if (
+                        self.config.protocol == "openai_responses"
+                        and body
+                        and body.get("stream") is True
+                        and response.content_type == "text/event-stream"
+                    ):
+                        stream = ResponseStream(self.config)
                     chunks = []
                     size = 0
                     async for chunk in response.content.iter_chunked(65536):
-                        size += len(chunk)
-                        if size > MAX_RESPONSE_BYTES:
-                            raise AIError("RESPONSE_TOO_LARGE")
-                        chunks.append(chunk)
+                        if stream is not None:
+                            stream.feed(chunk)
+                        else:
+                            size += len(chunk)
+                            if size > MAX_RESPONSE_BYTES:
+                                raise AIError("RESPONSE_TOO_LARGE")
+                            chunks.append(chunk)
+                    if stream is not None:
+                        return stream.finish()
                     data = json.loads(b"".join(chunks))
                     if not isinstance(data, dict):
                         raise AIError("INVALID_RESPONSE")
@@ -189,10 +294,12 @@ class AIClient:
             seen.add(cursor)
         raise AIError("MODEL_LIST_TOO_LARGE")
 
-    async def complete(self, system: str, user: str) -> Completion:
-        path, body = payload(self.config, system, user)
+    async def complete(
+        self, system: str, user: str, *, budget: RequestBudget = PROBE
+    ) -> Completion:
+        path, body = payload(self.config, system, user, budget=budget)
         path = self.api_path(path)
-        data = await self.request("POST", path, body=body)
+        data = await self.request("POST", path, body=body, budget=budget)
         try:
             return parse(self.config, data)
         except (KeyError, TypeError, ValueError, AttributeError) as error:

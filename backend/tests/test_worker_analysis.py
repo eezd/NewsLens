@@ -12,6 +12,11 @@ from app.ai.concurrency import AnalysisConcurrency
 from app.services.jobs import Handler, Lease
 
 
+@pytest.fixture(autouse=True)
+def isolate_collection_scheduler(monkeypatch):
+    monkeypatch.setattr(worker.RealtimeScheduler, "tick", AsyncMock())
+
+
 @pytest.mark.parametrize("shutdown", ["sigterm", "config_failure"])
 async def test_analysis_pool_dynamic_limit_and_cleanup(fake_resources, monkeypatch, shutdown):
     callbacks, cleaned = {}, []

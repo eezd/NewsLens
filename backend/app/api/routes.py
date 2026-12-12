@@ -14,7 +14,7 @@ from app.ai.skills import Category
 from app.ai.source_weights import SourceWeight, save_source_weight
 from app.api.errors import ApiError, success
 from app.api.schemas import BackfillSettings, JobStatus, LoginRequest, Source
-from app.core.time import day_window, utcnow
+from app.core.time import SHANGHAI, day_window, utcnow
 from app.db.models import AppSetting, SourceState
 from app.services.admin_queries import (
     AnalysisStatus,
@@ -25,7 +25,14 @@ from app.services.admin_queries import (
     reports_page,
 )
 from app.services.auth import AuthService
-from app.services.public import analysis_dto, calendar_data, current_analyses, report_data
+from app.services.discard import DiscardNews, discard_news
+from app.services.public import (
+    analysis_groups,
+    calendar_data,
+    current_analyses,
+    event_dto,
+    report_data,
+)
 from app.services.rate_limits import RateLimitSettings, load_rate_limit, save_rate_limit
 from app.services.rss import rss_document
 from app.services.source_settings import SourceSettings, source_dto, update_source
@@ -272,6 +279,13 @@ async def admin_news(
     )
 
 
+@router.post("/admin/news/{news_id}/discard")
+async def discard_article(news_id: UUID, body: DiscardNews, _admin: Admin, session: Database):
+    async with session.begin():
+        await discard_news(session, news_id, body.reason)
+    return success()
+
+
 @router.get("/admin/news/{news_id}")
 async def admin_news_detail(news_id: UUID, _admin: Admin, session: Database):
     from app.db.models import NewsArticle
@@ -316,13 +330,14 @@ async def analyses(
 ):
     start, end = day_window(date_)
     pairs = await current_analyses(session, start, end)
+    groups = analysis_groups(pairs)
     if source:
-        pairs = [pair for pair in pairs if pair[1].source == source]
+        groups = [group for group in groups if any(pair[1].source == source for pair in group)]
     offset = (page - 1) * page_size
     return success(
         {
-            "items": [analysis_dto(*pair) for pair in pairs[offset : offset + page_size]],
-            "total": len(pairs),
+            "items": [event_dto(group) for group in groups[offset : offset + page_size]],
+            "total": len(groups),
             "page": page,
             "page_size": page_size,
         }
@@ -334,7 +349,19 @@ async def analysis(analysis_id: UUID, session: Database):
     pairs = await current_analyses(session, analysis_id=analysis_id)
     if not pairs:
         raise ApiError(404, "该分析不存在或尚未发布")
-    return success(analysis_dto(*pairs[0]))
+    start, end = day_window(pairs[0][1].published_at.astimezone(SHANGHAI).date())
+    day_pairs = await current_analyses(session, start, end)
+    group = next(
+        (
+            group
+            for group in analysis_groups(day_pairs)
+            if any(pair[0].id == analysis_id for pair in group)
+        ),
+        None,
+    )
+    if group is None:
+        raise ApiError(404, "该分析不存在或尚未发布")
+    return success(event_dto(group))
 
 
 @router.get("/public/reports/{day}")

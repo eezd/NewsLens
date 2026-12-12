@@ -138,6 +138,7 @@ onBeforeUnmount(() => {
         · {{ auth.last_error }}
       </template>
     </p>
+    <p>启用的来源每 60 秒自动检查实时新文章；首次仅采最新窗口建立基线，不追溯历史。历史回补须手动启动；财联社当前可见窗口外的历史无法保证获取，窗口耗尽将明确报缺口，不反复请求空页。</p>
     <div class="actions">
       <el-select v-model="selectedSource" aria-label="采集来源" class="source-select">
         <el-option label="华尔街见闻" value="wallstreetcn" />
@@ -145,7 +146,7 @@ onBeforeUnmount(() => {
         <el-option label="金十头条" value="jin10" />
       </el-select>
       <el-button :disabled="busy || !props.enabledSources.includes(selectedSource)" @click="perform(() => startCrawlApi(selectedSource, 'incremental'))">
-        启动增量
+        立即检查实时增量
       </el-button>
       <el-button :disabled="busy || !props.enabledSources.includes(selectedSource)" @click="perform(() => startCrawlApi(selectedSource, 'backfill'))">
         启动历史回补

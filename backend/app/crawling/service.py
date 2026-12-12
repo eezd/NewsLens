@@ -61,6 +61,8 @@ async def enqueue_source(resources, source: str, mode: str):
         payload = {"source": source}
         if mode == "backfill":
             payload["start_at"] = state.backfill_start_at.isoformat()
+        if mode == "incremental":
+            payload["cycle_id"] = uuid4().hex
         return await queue.enqueue(kind, payload, "crawl:manual:" + uuid4().hex, session=session)
 
 
@@ -139,7 +141,10 @@ class CrawlService:
             )[:3]
             if not candidates:
                 raise CrawlError("EMPTY_SAMPLE")
+            discarded = await store.discarded_ids(candidates)
             for item in candidates:
+                if item.source_item_id in discarded:
+                    continue
                 try:
                     item = await adapter.detail(http, browser, item)
                 except CrawlError as error:
@@ -212,6 +217,10 @@ class CrawlService:
         store = CrawlStore(self.resources, self.queue, lease, source)
         state = await store.state()
         start = state.backfill_start_at
+        if not store.historical:
+            from app.crawling.realtime import collect_realtime
+
+            return await collect_realtime(self, lease, payload, store, state)
         if lease.kind == "crawl_backfill" and datetime.fromisoformat(payload["start_at"]) != start:
             raise CrawlError("SETTINGS_CHANGED")
         checkpoint = dict(getattr(state, store.column))
@@ -219,7 +228,11 @@ class CrawlService:
             # 栏目已切换为热点头条；其他栏目页码、高水位和覆盖证明不能复用。
             checkpoint = {}
         proven = completed_ranges(checkpoint)
-        if checkpoint.get("error") in ("HISTORY_UNSUPPORTED", "HISTORY_GAP"):
+        if checkpoint.get("error") in (
+            "HISTORY_UNSUPPORTED",
+            "HISTORY_GAP",
+            "HISTORY_WINDOW_EXHAUSTED",
+        ):
             checkpoint = {"high_water": checkpoint.get("high_water")}
         if checkpoint.get("complete"):
             # 增量从上一次完整扫描的高水位重新由首页扫描；历史完成后不重复启动。
@@ -243,8 +256,14 @@ class CrawlService:
                 for batch in range(3):
                     listing = await adapter.listing(http, browser, cursor)
                     if not listing.articles:
-                        # 空页不是时间覆盖证明，即使正常返回也保留历史缺口。
-                        raise CrawlError("EMPTY_LISTING_WITHOUT_TIME_COVERAGE")
+                        # 官网可见窗口耗尽不代表目标日期已覆盖，保存缺口且不重试同一空页。
+                        error = (
+                            "HISTORY_WINDOW_EXHAUSTED"
+                            if source == "cls"
+                            else "EMPTY_LISTING_WITHOUT_TIME_COVERAGE"
+                        )
+                        await store.save([], {**checkpoint, "error": error}, start)
+                        raise CrawlError(error)
                     dates = [item.published_at for item in listing.articles]
                     newest = max(dates)
                     if latest is None or newest > datetime.fromisoformat(latest):
@@ -258,8 +277,9 @@ class CrawlService:
                         raise CrawlError("PAGINATION_NOT_ADVANCING")
                     seen.add(fingerprint)
                     articles = []
+                    discarded = await store.discarded_ids(listing.articles)
                     for item in listing.articles:
-                        if item.published_at < start:
+                        if item.published_at < start or item.source_item_id in discarded:
                             continue
                         try:
                             item = await adapter.detail(http, browser, item)
@@ -272,7 +292,6 @@ class CrawlService:
                             if str(error) in (
                                 "RATE_LIMITED",
                                 "NETWORK_ERROR",
-                                "UPSTREAM_UNAVAILABLE",
                             ):
                                 articles.append(item)
                                 await store.save(

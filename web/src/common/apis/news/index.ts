@@ -9,6 +9,15 @@ export interface NewsAnalysisResult {
   tags: string[]
   importance?: number | null
   category?: string | null
+  keywords?: string[]
+  content_importance?: number | null
+  event?: {
+    subject: string
+    action: string
+    object: string
+    time: string
+    stage?: "confirmed" | "forecast" | "planned" | "rumor" | "denied" | "unknown" | null
+  } | null
 }
 
 export interface Analysis {
@@ -18,6 +27,7 @@ export interface Analysis {
   published_at: string
   generated_at: string
   result: NewsAnalysisResult
+  packages?: Analysis[]
 }
 
 export interface DailyReport {

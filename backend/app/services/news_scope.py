@@ -6,6 +6,8 @@ from app.db.models import NewsArticle
 
 
 def in_news_scope(article) -> bool:
+    if article.content_status == "discarded":
+        return False
     if article.source != "jin10":
         return True
     raw = article.raw_payload or {}
@@ -15,7 +17,7 @@ def in_news_scope(article) -> bool:
     )
 
 
-def news_scope_clause():
+def news_scope_clause(*, include_discarded=False):
     raw = NewsArticle.raw_payload
     paid = or_(
         and_(
@@ -27,4 +29,5 @@ def news_scope_clause():
             raw["products"].as_string() != "[]",
         ),
     )
-    return not_(and_(NewsArticle.source == "jin10", func.coalesce(paid, False)))
+    scope = not_(and_(NewsArticle.source == "jin10", func.coalesce(paid, False)))
+    return scope if include_discarded else and_(NewsArticle.content_status != "discarded", scope)

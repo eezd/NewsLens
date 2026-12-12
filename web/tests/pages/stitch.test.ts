@@ -20,6 +20,7 @@ const fixture = vi.hoisted(() => ({
   authStatus: "missing" as "missing" | "available" | "expired" | "unavailable",
   authWait: undefined as undefined | (() => Promise<void>),
   loginSaveFailure: false,
+  newsDiscarded: false,
   wait: undefined as undefined | (() => Promise<void>)
 }))
 vi.mock("@/router/config", async () => {
@@ -30,7 +31,7 @@ const skill = { revision: 2, content: "<script>not executed</script>\n# 规则�
 const job = { id: "job-1", kind: "analyze_news", source: "cls", status: "failed", priority: 20, attempts: 1, enqueued_at: "2026-11-01T00:00:00Z", completed_at: null, progress: {}, last_error: "UpstreamError", news_id: "news-1", report_date: null, actions: { cancel: false, retry: true, open_browser: false }, display_progress: { completed: 2, total: null, percent: null, stage: "等待上游" } }
 const analysis = { id: "analysis-1", source: "cls", source_url: "javascript:alert(1)", published_at: "2026-11-01T00:00:00Z", generated_at: "2026-11-01T01:00:00Z", result: { title: "真实夹具标题", summary: "事实摘要", key_points: ["事实"], impact: ["影响"], uncertainties: ["不确定"], tags: [], importance: null, category: null } }
 const news = { id: "news-1", title: "正文完整新闻", source: "cls", canonical_url: "https://www.cls.cn/detail/1", published_at: "2026-11-01T00:00:00Z", fetched_at: "2026-11-01T00:01:00Z", content_status: "ready", revision: 1, body_length: 210, analysis_status: "failed", analysis_id: null, summary: null, category: null, importance: null, latest_job: job }
-const coverage = () => ({ complete: true, analyses: 2, articles: 2, enabled_sources: ["cls"], scanned_sources: ["cls"], pending_details: 0, restricted_articles: 0, missing_analyses: 0, due: true, blockers: fixture.canGenerate ? [] : ["请先测试并启用日报 AI 配置"], can_generate: fixture.canGenerate })
+const coverage = () => ({ complete: true, analyses: 2, articles: 2, selected: 1, filtered: 1, enabled_sources: ["cls"], scanned_sources: ["cls"], pending_details: 0, restricted_articles: 0, missing_analyses: 0, due: true, blockers: fixture.canGenerate ? [] : ["请先测试并启用日报 AI 配置"], can_generate: fixture.canGenerate })
 const config = { protocol: "openai_chat", base_url: "https://example.invalid/v1", model_id: "qwen3.5-2b", reasoning_effort: "off" }
 const aiState = { configured: true, enabled: false, verified: true, has_key: true, config, skill: { revision: 2, hash: "a".repeat(64) } }
 vi.mock("axios", async (importOriginal) => {
@@ -44,7 +45,7 @@ vi.mock("axios", async (importOriginal) => {
     } else if (url === "admin/status") {
       data = { database: true, redis: true, checked_at: "2026-12-10T00:00:00Z", ai: { available: true, master_key_ready: true, realtime: aiState, daily: aiState }, worker: { online: true, last_heartbeat_at: null } }
     } else if (url === "admin/sources") {
-      data = ["wallstreetcn", "cls", "jin10"].map(source => ({ source, weight: fixture.sourceWeight, enabled: true, adapter_ready: true, backfill_start_at: "2026-11-01T00:00:00+08:00", login_state: "authenticated", last_success_at: null, status_message: "", counts: { articles: 3, ready: 3, pending: 0, restricted: 0 } }))
+      data = ["wallstreetcn", "cls", "jin10"].map(source => ({ source, weight: fixture.sourceWeight, incremental_checkpoint: { coverage_gaps: source === "cls" ? [["2026-11-01T00:00:00Z", "2026-11-02T00:00:00Z"]] : [] }, enabled: true, adapter_ready: true, backfill_start_at: "2026-11-01T00:00:00+08:00", login_state: "authenticated", last_success_at: null, status_message: "", counts: { articles: 3, ready: 3, pending: 0, restricted: 0 } }))
     } else if (/^admin\/sources\/\w+\/weight$/.test(url)) {
       await fixture.wait?.()
       if (fixture.conflict) throw new actual.AxiosError("权重保存失败", "ERR_BAD_RESPONSE", c, undefined, { data: { code: 503, data: null, message: "数据库不可用" }, status: 503, statusText: "Unavailable", headers: {}, config: c })
@@ -63,9 +64,14 @@ vi.mock("axios", async (importOriginal) => {
     } else if (url === "admin/news") {
       const total = fixture.total
       await fixture.wait?.()
-      data = { items: [news, { ...news, id: "news-2", title: "正文受限新闻", content_status: "restricted", analysis_status: "missing_content" }], total, page: c.params.page, page_size: 20 }
+      data = { items: [{ ...news, content_status: fixture.newsDiscarded ? "discarded" : "ready", analysis_status: fixture.newsDiscarded ? "discarded" : "failed" }, { ...news, id: "news-2", title: "正文受限新闻", content_status: "restricted", analysis_status: "missing_content" }], total, page: c.params.page, page_size: 20 }
     } else if (url === "admin/news/news-1") {
-      data = { ...news, body_text: "<img src=x onerror=alert(1)>", analysis: { ...analysis, model_id: "test-model", reasoning_effort: "off", skill_hash: "s", config_hash: "c" } }
+      data = { ...news, content_status: fixture.newsDiscarded ? "discarded" : "ready", analysis_status: fixture.newsDiscarded ? "discarded" : "failed", discard_reason: fixture.newsDiscarded ? "已核实原文下架" : null, body_text: "<img src=x onerror=alert(1)>", analysis: { ...analysis, model_id: "test-model", reasoning_effort: "off", skill_hash: "s", config_hash: "c" } }
+    } else if (url === "admin/news/news-1/discard") {
+      await fixture.wait?.()
+      if (fixture.conflict) throw new actual.AxiosError("操作失败", "ERR_BAD_RESPONSE", c, undefined, { data: { code: 503, data: null, message: "数据库不可用" }, status: 503, statusText: "Unavailable", headers: {}, config: c })
+      fixture.newsDiscarded = true
+      data = null
     } else if (url === "admin/ai/analyses") {
       data = { job_ids: ["new-job"] }
     } else if (url === "admin/jobs") {
@@ -142,6 +148,7 @@ beforeEach(async () => {
   fixture.conflict = false
   fixture.concurrency = 1
   fixture.sourceWeight = 5
+  fixture.newsDiscarded = false
   fixture.canGenerate = false
   fixture.total = 41
   fixture.browserCheck = undefined
@@ -270,6 +277,14 @@ describe("stitch 页面真实契约与安全边界", () => {
     expect(dialog.get("[role='status']").text()).toContain(message)
     expect(dialog.text()).toContain("校验异常不会认定你未登录")
     expect(fixture.requests.some(row => row.method === "post")).toBe(false)
+  })
+  it("来源说明区分实时基线与手动回补，并展示真实缺口记录", async () => {
+    const view = await render("/admin/sources")
+    expect(view.text()).toContain("每 60 秒检查实时增量")
+    expect(view.text()).toContain("历史回补始终手动触发")
+    expect(view.text()).toContain("曾发现实时覆盖缺口（1 段）")
+    expect(view.text()).toContain("日报仍按实际覆盖证明判定")
+    expect(view.text()).not.toContain("设置不会自动启动采集")
   })
   it.each([1, 10])("来源权重默认5、保存%i且不改变采集或模型", async (weight) => {
     const view = await render("/admin/sources")
@@ -418,6 +433,52 @@ describe("stitch 页面真实契约与安全边界", () => {
     expect(view.text()).toContain("test-model")
     expect(view.text()).not.toContain("raw_payload")
   })
+  it("废稿必须填写原因，确认后不可分析且原因仍可查看", async () => {
+    const view = await render("/admin/news")
+    await click("正文完整新闻")
+    expect(view.text()).toContain("HTTP 500、超时不代表废稿")
+    expect(view.findAll("button").find(b => b.text() === "确认标记废稿")?.attributes("disabled")).toBeDefined()
+    await view.get("input[aria-label='废稿原因']").setValue("  已核实原文下架  ")
+    await view.get(".el-dialog form").trigger("submit")
+    await flushPromises()
+    const post = fixture.requests.find(row => row.url.endsWith("/discard"))!
+    expect(post.method).toBe("post")
+    expect(JSON.parse(String(post.data))).toEqual({ reason: "已核实原文下架" })
+    expect(view.text()).toContain("已确认废稿")
+    expect(view.get<HTMLInputElement>("[aria-label='选择 正文完整新闻'] input").element.disabled).toBe(true)
+    await click("正文完整新闻")
+    expect(view.text()).toContain("废稿原因：已核实原文下架")
+    expect(view.find("input[aria-label='废稿原因']").exists()).toBe(false)
+  })
+  it.each(["failure", "session", "unmount"])("废稿%s不显示虚假成功或写回旧页面", async (exit) => {
+    const view = await render("/admin/news")
+    await click("正文完整新闻")
+    await view.get("input[aria-label='废稿原因']").setValue("管理员已确认")
+    if (exit === "failure") {
+      fixture.conflict = true
+      await view.get(".el-dialog form").trigger("submit")
+      await flushPromises()
+      expect(fixture.requests.filter(row => row.url.endsWith("/discard"))).toHaveLength(1)
+      expect(view.text()).toContain("废稿操作失败")
+    } else {
+      const gate = deferred<void>()
+      fixture.wait = () => gate.promise
+      await view.get(".el-dialog form").trigger("submit")
+      await flushPromises()
+      expect(fixture.requests.filter(row => row.url.endsWith("/discard"))).toHaveLength(1)
+      if (exit === "session") {
+        useUserStore().resetToken()
+      } else {
+        view.unmount()
+        wrapper = undefined
+      }
+      const count = fixture.requests.filter(row => row.url === "admin/news").length
+      gate.resolve()
+      await flushPromises()
+      expect(fixture.requests.filter(row => row.url === "admin/news")).toHaveLength(count)
+    }
+    expect(view.text()).not.toContain("已确认废稿")
+  })
   it("新闻旧分页响应不能覆盖最新检索", async () => {
     const view = await render("/admin/news")
     const gate = deferred<void>()
@@ -500,6 +561,8 @@ describe("stitch 页面真实契约与安全边界", () => {
   it("日报门控以服务端 can_generate 为准，配置未启用时禁发任务", async () => {
     const view = await render("/admin/reports")
     await click("检查来源与分析覆盖")
+    expect(view.text()).toContain("原文 2 · 已分析 2")
+    expect(view.text()).toContain("入选 1 · 过滤 1")
     expect(view.text()).toContain("请先测试并启用日报 AI 配置")
     expect(view.findAll("button").find(b => b.text() === "提交正式日报任务")?.attributes("disabled")).toBeDefined()
     fixture.canGenerate = true

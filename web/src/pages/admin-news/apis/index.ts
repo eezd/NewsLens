@@ -20,6 +20,7 @@ export interface NewsItem {
   latest_job: Job | null
 }
 export interface NewsDetail extends NewsItem {
+  discard_reason: string | null
   body_text: string | null
   analysis: (Analysis & { model_id: string, reasoning_effort: string, skill_hash: string, config_hash: string }) | null
 }
@@ -37,4 +38,5 @@ export function getNewsApi(params: { q?: string, source?: string, date_from?: st
     }
   })
 }
+export const discardNewsApi = (id: string, reason: string) => request<ApiResponseData<null>>({ url: `admin/news/${id}/discard`, method: "post", data: { reason } })
 export const getNewsDetailApi = (id: string) => request<ApiResponseData<NewsDetail>>({ url: `admin/news/${id}` })

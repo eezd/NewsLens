@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from urllib.parse import urlencode
 
-from lxml import etree, html
+from lxml import html
 
 from app.core.time import SHANGHAI
 from app.crawling.jin10 import Jin10AccessDenied, news_id
@@ -98,21 +98,33 @@ class WallstreetAdapter:
         if article.status == "restricted":
             article.error = "PAID_CONTENT"
             return article
-        _, content = await http.get(article.source_url)
-        root = html.fromstring(content)
-        body = root.xpath('//article/section[contains(concat(" ", @class, " "), " article ")]')
-        titles = root.xpath("//article/header/h1/text()")
-        if not body or not titles:
-            raise CrawlError("DETAIL_STRUCTURE_CHANGED")
-        article.body = text_content(etree.tostring(body[0], encoding="unicode"))
-        if not article.body or any(t in article.body for t in ("付费后阅读", "开通会员阅读")):
-            article.body = None
-            article.status = "restricted"
-            article.error = "ACCESS_RESTRICTED"
-        else:
-            article.title = titles[0].strip()
+        data = await http.json(
+            f"https://api.wscn.net/apiv1/content/articles/{article.source_item_id}?extract=1"
+        )
+        if data.get("code") != 20000:
+            # 未确认的业务错误不能等同撤稿，也不能用摘要冒充正文。
+            raise CrawlError("DETAIL_REJECTED")
+        try:
+            row = data["data"]
+            if str(row["id"]) != article.source_item_id:
+                raise CrawlError("DETAIL_ID_MISMATCH")
+            flags = ("is_need_pay", "is_priced", "is_trial", "unshow_content_short")
+            if any(type(row.get(key)) is not bool for key in flags):
+                raise CrawlError("DETAIL_STRUCTURE_CHANGED")
+            if any(row[key] for key in flags):
+                article.status, article.error = "restricted", "PAID_CONTENT"
+                article.body = None
+                return article
+            article.title = row["title"]
+            if not isinstance(article.title, str) or not article.title.strip():
+                raise CrawlError("DETAIL_STRUCTURE_CHANGED")
+            article.body = text_content(row["content"])
+            if not article.body:
+                raise CrawlError("EMPTY_DETAIL")
             article.status = "ready"
-        return article
+            return article
+        except (KeyError, TypeError, ValueError) as error:
+            raise CrawlError("DETAIL_STRUCTURE_CHANGED") from error
 
 
 class ClsAdapter:

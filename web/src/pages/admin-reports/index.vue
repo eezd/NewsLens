@@ -34,7 +34,7 @@ function check() {
 function generate(date: string) {
   if (operation.loading.value) return
   void operation.run(() => buildAIReportApi(date), () => {
-    message.value = `已提交 ${date} 日报任务；发布前仍将复核快照和全部引用。`
+    message.value = `已处理 ${date} 日报请求，请查看日期记录。`
     void load()
     if (date === day.value) check()
   }, "任务未提交。请检查到期时间、来源、全文、逐条分析和 AI 配置；不会放宽条件。")
@@ -75,7 +75,7 @@ onMounted(load)
       </div><p v-if="coverageRequest.error.value" role="alert" class="notice error">
         {{ coverageRequest.error.value }}
       </p><div v-if="coverage" class="coverage">
-        <span class="badge" :class="coverage.complete ? 'success' : 'warning'">{{ coverage.complete ? '覆盖完整' : '覆盖未齐' }}</span><span>原文 {{ coverage.articles }} · 分析 {{ coverage.analyses }}</span><span>待补 {{ coverage.pending_details }} · 受限 {{ coverage.restricted_articles }} · 缺少分析 {{ coverage.missing_analyses }}</span><ul>
+        <span class="badge" :class="coverage.complete ? 'success' : 'warning'">{{ coverage.complete ? '覆盖完整' : '覆盖未齐' }}</span><span>原文 {{ coverage.articles }} · 已分析 {{ coverage.analyses }}</span><span>入选 {{ coverage.selected }} · 过滤 {{ coverage.filtered }}</span><span>待补 {{ coverage.pending_details }} · 受限 {{ coverage.restricted_articles }} · 缺少分析 {{ coverage.missing_analyses }}</span><ul>
           <li v-for="source in coverage.enabled_sources" :key="source">
             {{ sourceName(source) }}：{{ coverage.scanned_sources.includes(source) ? '列表覆盖完成' : '列表覆盖未完成' }}
           </li>
@@ -108,9 +108,13 @@ onMounted(load)
             <template #default="scope">
               <span class="badge" :class="scope.row.state === 'published' ? 'success' : scope.row.state === 'failed' ? 'error' : 'warning'">{{ states[scope.row.state] ?? scope.row.state }}</span>
             </template>
-          </el-table-column><el-table-column label="原文 / 分析" min-width="110">
+          </el-table-column><el-table-column label="原文 / 已分析" min-width="130">
             <template #default="scope">
-              {{ scope.row.coverage.articles }} / {{ scope.row.coverage.analyses }}
+              {{ scope.row.coverage.articles ?? '未记录' }} / {{ scope.row.coverage.analyses ?? '未记录' }}
+            </template>
+          </el-table-column><el-table-column label="入选 / 过滤" min-width="120">
+            <template #default="scope">
+              {{ scope.row.coverage.selected }} / {{ scope.row.coverage.filtered ?? '未记录' }}
             </template>
           </el-table-column><el-table-column label="阻塞原因 / 发布信息" min-width="250">
             <template #default="scope">

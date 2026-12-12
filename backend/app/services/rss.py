@@ -7,7 +7,13 @@ from xml.etree.ElementTree import Element, SubElement, tostring
 from sqlalchemy import select
 
 from app.db.models import DailyReport
-from app.services.public import analysis_dto, current_analyses, report_dto, visible_report
+from app.services.public import (
+    analysis_groups,
+    current_analyses,
+    event_dto,
+    report_dto,
+    visible_report,
+)
 
 
 def xml_text(value: str) -> str:
@@ -66,8 +72,9 @@ async def rss_document(session, base_url: str, kind: str) -> bytes:
             node(item, "pubDate", format_datetime(report.published_at))
             node(item, "description", escape(description))
     else:
-        for analysis, article in await current_analyses(session, limit=100):
-            dto = analysis_dto(analysis, article)
+        for group in analysis_groups(await current_analyses(session, limit=100)):
+            dto = event_dto(group)
+            analysis, article = next(pair for pair in group if str(pair[0].id) == dto["id"])
             result = dto["result"]
             description = "\n\n".join(
                 [result["summary"]]

@@ -12,6 +12,11 @@ from app.crawling.browser import BrowserRuntime
 from app.services.jobs import Handler, Lease
 
 
+@pytest.fixture(autouse=True)
+def isolate_collection_scheduler(monkeypatch):
+    monkeypatch.setattr(worker.RealtimeScheduler, "tick", AsyncMock())
+
+
 async def exercise(fake_resources, monkeypatch, *, once=False, fail=False):
     callbacks, claimed, cleaned = {}, [], set()
     waiting, finished = asyncio.Event(), asyncio.Event()

@@ -30,6 +30,7 @@ async def test_sigterm_cancels_active_work_and_waits_for_cleanup(fake_resources,
     monkeypatch.setattr(worker, "resources_context", resources)
     monkeypatch.setattr(worker, "Settings", lambda: fake_resources.settings)
     monkeypatch.setattr(AIService, "tick", AsyncMock())
+    monkeypatch.setattr(worker.RealtimeScheduler, "tick", AsyncMock())
     monkeypatch.setattr(
         worker, "make_queue", lambda _: SimpleNamespace(claim=AsyncMock(return_value=object()))
     )

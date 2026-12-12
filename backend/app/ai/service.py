@@ -1,21 +1,33 @@
 import json
+import logging
 from datetime import date, timedelta
 from uuid import UUID
 
 from pydantic import ValidationError
 from sqlalchemy import String, cast, func, select, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import load_only
 
-from app.ai.client import MAX_INPUT_CHARS, AIClient
+from app.ai.client import DAILY_BATCH, DAILY_FINAL, MAX_INPUT_CHARS, REALTIME, AIClient
 from app.ai.config import AIConfig, AIError, CredentialStore, digest
+from app.ai.packages import daily_eligible, event_nodes, weighted_importance
 from app.ai.skills import (
     ANALYSIS_CONTRACT,
+    ANALYSIS_CONTRACT_V3,
+    ANALYSIS_CONTRACT_V4,
     DailyReportResult,
     NewsAnalysisResult,
     NewsAnalysisResultV2,
+    NewsAnalysisResultV3,
+    NewsAnalysisResultV4,
     ReadableNewsAnalysisResult,
 )
-from app.ai.source_weights import WEIGHT_GUIDANCE, load_source_weight, load_source_weight_snapshot
+from app.ai.source_weights import (
+    LEGACY_WEIGHT_GUIDANCE,
+    WEIGHT_GUIDANCE,
+    load_source_weight,
+    load_source_weight_snapshot,
+)
 from app.api.errors import ApiError
 from app.core.time import SHANGHAI, day_window, report_due_at, utcnow
 from app.crawling.coverage import completed_ranges, merge_ranges
@@ -97,7 +109,7 @@ async def report_inputs(session, day: date):
             )
         ).all()
     )
-    pairs = await current_analyses(session, start, end)
+    pairs = await current_analyses(session, start, end, include_low_weight=True)
     pair_ids = {article.id for _, article in pairs}
     coverage = Coverage(
         enabled_sources=[s.source for s in states],
@@ -106,6 +118,9 @@ async def report_inputs(session, day: date):
         restricted_articles=sum(a.content_status == "restricted" for a in articles),
         missing_analyses=sum(a.id not in pair_ids for a in articles),
     )
+    # 先核对分析是否齐备，再按最终星级和独立金融内容分筛选日报快照。
+    pairs = [(analysis, article) for analysis, article in pairs if daily_eligible(analysis.result)]
+    coverage.filtered = len(pair_ids) - len(pairs)
     weights = {
         source: await load_source_weight_snapshot(session, source)
         for source in sorted({article.source for _, article in pairs})
@@ -197,17 +212,29 @@ class AIService:
                 "published_at": article.published_at.isoformat(),
                 "body": article.body_text,
             }
-        schema = (
-            NewsAnalysisResultV2
-            if value.get("analysis_schema_version") == 2
-            else NewsAnalysisResult
-        )
-        system = value["skill"]["content"] + "\n" + WEIGHT_GUIDANCE
-        if schema is NewsAnalysisResultV2:
+        schema = {
+            2: NewsAnalysisResultV2,
+            3: NewsAnalysisResultV3,
+            4: NewsAnalysisResultV4,
+        }.get(value.get("analysis_schema_version"), NewsAnalysisResult)
+        scored = schema in (NewsAnalysisResultV3, NewsAnalysisResultV4)
+        guidance = WEIGHT_GUIDANCE if scored else LEGACY_WEIGHT_GUIDANCE
+        system = value["skill"]["content"] + "\n" + guidance
+        if scored:
+            # 发稿时间是站点元数据；弱模型会将其误写为原文事件日期。
+            data.pop("published_at")
+            system += "\n" + (
+                ANALYSIS_CONTRACT_V4 if schema is NewsAnalysisResultV4 else ANALYSIS_CONTRACT_V3
+            )
+        elif schema is NewsAnalysisResultV2:
             system += "\n" + ANALYSIS_CONTRACT
-        response = await client.complete(system, encode(data))
+        response = await client.complete(system, encode(data), budget=REALTIME)
         try:
             result = schema.model_validate_json(response.text).model_dump(mode="json")
+            if scored:
+                result["importance"] = weighted_importance(
+                    result["content_importance"], data["source_weight"]
+                )
         except ValidationError as error:
             raise AIError("ANALYSIS_SCHEMA_INVALID") from error
         async with self.resources.sessions.begin() as session:
@@ -267,18 +294,15 @@ class AIService:
         if progress and progress.get("input_hash") != input_hash:
             raise AIError("REPORT_INPUT_CHANGED")
         # 每层节点携带原始 analysis_ids。已完成批次持久化，可由显式重试复用。
-        nodes = progress.get("nodes") or [
-            {
-                "analysis_ids": [item["analysis_id"]],
-                "analysis": item,
-                "source_weights": {item["analysis_id"]: item["source_weight"]},
-            }
-            for item in inputs
-        ]
-        level = progress.get("level", 0)
-        completed = progress.get("completed", [])
         system = value["skill"]["content"] + "\n" + WEIGHT_GUIDANCE
         budget = MAX_INPUT_CHARS - len(system) - 256
+        nodes = progress.get("nodes") or event_nodes(
+            inputs, fits=lambda n: len(encode([n])) <= budget
+        )
+        if not nodes:
+            raise AIError("NO_REPORTABLE_ANALYSES")
+        level = progress.get("level", 0)
+        completed = progress.get("completed", [])
         usage = progress.get("usage", [])
         while True:
             groups = batches(nodes, budget)
@@ -287,7 +311,9 @@ class AIService:
             for index in range(len(completed), len(groups)):
                 group = groups[index]
                 response = await client.complete(
-                    system, encode({"date": str(day), "inputs": group})
+                    system,
+                    encode({"date": str(day), "final": len(groups) == 1, "inputs": group}),
+                    budget=DAILY_FINAL if len(groups) == 1 else DAILY_BATCH,
                 )
                 subset = {UUID(item_id) for node in group for item_id in node["analysis_ids"]}
                 try:
@@ -451,18 +477,8 @@ class AIService:
                         )
                         if not current or current.input_hash != digest(snapshot):
                             data = daily_payload(day, daily_pin)
-                            existing = await session.scalar(
-                                select(Job.id).where(
-                                    Job.dedupe_key.in_(
-                                        [
-                                            "daily:"
-                                            + digest([{**data, "historical": historical}, snapshot])
-                                            for historical in (False, True)
-                                        ]
-                                    )
-                                )
-                            )
-                            if existing is None:
+                            existing = await daily_job(session, data, snapshot)
+                            if existing is None or (not current and existing.status == "succeeded"):
                                 await enqueue_daily(
                                     self.resources,
                                     self.queue,
@@ -471,7 +487,8 @@ class AIService:
                                     snapshot,
                                     pinned=daily_pin,
                                 )
-                                count += 1
+                                if existing is None:
+                                    count += 1
                 day += timedelta(days=1)
 
 
@@ -483,21 +500,78 @@ def daily_payload(day, pin):
     }
 
 
+async def daily_job(session, data, snapshot):
+    # 日期转为历史后仍属于同一代次，成功任务可复用，失败/取消不自动重试。
+    keys = ["daily:" + digest([{**data, "historical": flag}, snapshot]) for flag in (False, True)]
+    return await session.scalar(
+        select(Job)
+        .options(load_only(Job.id, Job.status))
+        .where(Job.dedupe_key.in_(keys))
+        .order_by((Job.status == "succeeded").desc())
+        .limit(1)
+    )
+
+
+async def restore_daily(session, day, pin, snapshot, coverage):
+    # 已持有来源锁与日期锁。只恢复完全匹配的已发布版本，不替换其他当前日报。
+    report = await session.scalar(
+        select(DailyReport)
+        .where(
+            DailyReport.report_date == day,
+            DailyReport.status == "published",
+            DailyReport.published_at.is_not(None),
+            DailyReport.input_hash == digest(snapshot),
+            DailyReport.config_hash == pin["config_hash"],
+            DailyReport.skill_hash == pin["skill_hash"],
+        )
+        .with_for_update()
+    )
+    if not report or report.is_current or report.input_snapshot != snapshot:
+        return
+    if await session.scalar(
+        select(DailyReport.id).where(
+            DailyReport.report_date == day,
+            DailyReport.is_current.is_(True),
+            DailyReport.status == "published",
+        )
+    ):
+        return
+    DailyReportResult.model_validate(report.result).validate_references(references(snapshot))
+    report.coverage = coverage.model_dump(mode="json")
+    report.is_current = True
+
+
 async def enqueue_daily(resources, queue, session, day, snapshot=None, *, pinned=None):
     # 与来源设置串行化，并在锁内重新判定，不信任按钮或锁前检查。
+    automatic = snapshot is not None
     await session.scalars(select(SourceState).order_by(SourceState.source).with_for_update())
     if utcnow() < report_due_at(day):
         raise ApiError(409, "未到次日 08:00，不能生成正式日报")
+    await lock_day(session, day)
     coverage, current_snapshot, _ = await report_inputs(session, day)
+    if automatic and (not coverage.complete or snapshot != current_snapshot):
+        # 自动调度的锁前观察已过期，下一轮重新检查。
+        return None
     if not coverage.complete or not current_snapshot:
         raise ApiError(409, "来源覆盖、全文或逐条分析不完整，不能生成正式日报")
-    if snapshot is not None and snapshot != current_snapshot:
-        raise ApiError(409, "日报输入快照已变化，请重新检查")
     snapshot = current_snapshot
     pin = pinned if pinned is not None else await CredentialStore(resources).pin("daily", session)
     if not pin:
         raise AIError("AI_NOT_ENABLED")
     data = daily_payload(day, pin)
+    existing = await daily_job(session, data, snapshot)
+    if existing:
+        if existing.status == "succeeded":
+            try:
+                await restore_daily(session, day, pin, snapshot, coverage)
+            except ValueError as error:
+                if not automatic:
+                    raise ApiError(409, "历史日报内容或引用无效，无法恢复") from error
+                logging.getLogger("newslens").error(
+                    "历史日报恢复校验失败", extra={"error_type": type(error).__name__}
+                )
+                return None
+        return existing.id
     return await queue.enqueue(
         "build_daily_report", data, "daily:" + digest([data, snapshot]), session=session
     )
