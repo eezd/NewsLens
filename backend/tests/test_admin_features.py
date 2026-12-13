@@ -343,7 +343,9 @@ async def test_queued_analysis_uses_its_snapshot_schema_not_current_skill(
         raise PublishReached
 
     monkeypatch.setattr("app.ai.service.owned", publish_boundary)
-    service = AIService(SimpleNamespace(sessions=Sessions()), None)
+    service = AIService(
+        SimpleNamespace(sessions=Sessions()), SimpleNamespace(progress=AsyncMock(return_value=True))
+    )
     value = {"skill": {"content": "旧任务完整规则"}}
     result = RESULT
     if schema_version:

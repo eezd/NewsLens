@@ -127,6 +127,9 @@ vi.mock("axios", async (importOriginal) => {
           daily: { configured: false, enabled: false, verified: false, has_key: false }
         }
         break
+      case "admin/ai/analyses/progress":
+        data = { start_at: config.params.start_at, end_at: new Date().toISOString(), counts: { total: 0, ready: 0, analysed: 0, queued: 0, running: 0, unsubmitted: 0, failed: 0, cancelled: 0, succeeded: 0, missing_content: 0, excluded: 0 } }
+        break
       case "admin/ai/news":
         data = []
         break

@@ -42,7 +42,7 @@ def job_source():
     )
 
 
-def job_dto(job, *, source=None):
+def job_dto(job, *, source=None, news_title=None, news_published_at=None):
     progress = job.progress or {}
     # 日报 progress 的 nodes/completed 包含模型正文，不向管理列表暴露。
     clean = {
@@ -72,6 +72,8 @@ def job_dto(job, *, source=None):
         "progress": clean,
         "last_error": job.last_error,
         "news_id": job.payload.get("news_id"),
+        "news_title": news_title,
+        "news_published_at": news_published_at,
         "report_date": job.payload.get("report_date"),
         "actions": {
             "cancel": job.status in STATUSES[:3],
@@ -109,7 +111,14 @@ async def jobs_page(session, page, page_size, *, kind=None, source=None, status=
     total = await session.scalar(select(func.count()).select_from(Job).where(*filters))
     rows = (
         await session.execute(
-            select(Job, job_source().label("source"))
+            select(Job, job_source().label("source"), NewsArticle.title, NewsArticle.published_at)
+            .outerjoin(
+                NewsArticle,
+                and_(
+                    Job.kind == "analyze_news",
+                    cast(NewsArticle.id, String) == Job.payload["news_id"].astext,
+                ),
+            )
             .where(*filters)
             .order_by(Job.enqueued_at.desc(), Job.id.desc())
             .offset((page - 1) * page_size)
@@ -117,7 +126,10 @@ async def jobs_page(session, page, page_size, *, kind=None, source=None, status=
         )
     ).all()
     return {
-        "items": [job_dto(row, source=source) for row, source in rows],
+        "items": [
+            job_dto(row, source=source, news_title=title, news_published_at=published_at)
+            for row, source, title, published_at in rows
+        ],
         "counts": counts,
         "total": total,
         "page": page,

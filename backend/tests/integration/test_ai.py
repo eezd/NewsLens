@@ -458,9 +458,7 @@ async def test_tick_only_queues_realtime_after_explicit_enable(
     value = await store.current("realtime")
     await store.mark_verified("realtime", value["config_hash"])
     await store.enable("realtime", True)
-    async with integration_resources.sessions.begin() as session:
-        article = await session.get(NewsArticle, article_id)
-        article.fetched_at = utcnow()
+    # 采集早于启用，仍应自动补齐最近48小时；不再靠重写 fetched_at 才入队。
     await service.tick()
     async with integration_resources.sessions() as session:
         jobs = list((await session.scalars(select(Job).where(Job.kind == "analyze_news"))).all())
@@ -543,7 +541,7 @@ async def test_realtime_tick_advances_past_one_hundred_attempted_articles(
     await configure(store, "realtime", base_url)
     queue = JobQueue(integration_resources.sessions, {})
     register_ai(integration_resources, queue)
-    base = utcnow() + timedelta(seconds=1)
+    base = utcnow() - timedelta(minutes=10)
     article_ids = []
     async with integration_resources.sessions.begin() as session:
         pinned = await store.pin("realtime", session)

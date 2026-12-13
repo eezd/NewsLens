@@ -76,6 +76,13 @@ class EnableAI(StrictModel):
     enabled: bool
 
 
+def snapshot_version(purpose, config_hash, skill_hash):
+    parts = [config_hash, skill_hash]
+    if purpose == "realtime":
+        parts.append({"analysis_schema_version": 4})
+    return digest(parts)
+
+
 class CredentialStore:
     def __init__(self, resources):
         self.resources = resources
@@ -197,11 +204,7 @@ class CredentialStore:
         # 不可变配置版本和 SKILL 内容随任务固定；换配置不篡改已排队任务。
         skill = await SkillStore(session).skill(purpose)
         schema = {"analysis_schema_version": 4} if purpose == "realtime" else {}
-        version = digest(
-            [value["config_hash"], skill.hash, schema]
-            if schema
-            else [value["config_hash"], skill.hash]
-        )
+        version = snapshot_version(purpose, value["config_hash"], skill.hash)
         from sqlalchemy.dialects.postgresql import insert
 
         await session.execute(

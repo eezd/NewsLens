@@ -1,9 +1,9 @@
 import asyncio
-from datetime import date
+from datetime import date, timedelta
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Request
-from pydantic import Field
+from pydantic import AwareDatetime, Field
 from sqlalchemy import select
 
 from app.ai.client import AIClient
@@ -12,12 +12,26 @@ from app.ai.concurrency import (
     load_analysis_concurrency,
     save_analysis_concurrency,
 )
-from app.ai.config import AIConfig, AIError, CredentialStore, EnableAI, Purpose, SaveAIConfig
-from app.ai.service import enqueue_analysis, enqueue_daily
+from app.ai.config import (
+    AIConfig,
+    AIError,
+    CredentialStore,
+    EnableAI,
+    Purpose,
+    SaveAIConfig,
+    snapshot_version,
+)
+from app.ai.service import (
+    analysis_range_stats,
+    enqueue_analysis,
+    enqueue_analysis_range,
+    enqueue_daily,
+)
 from app.ai.skill_store import SkillStore
 from app.api.errors import ApiError, success
 from app.api.routes import Admin, resources
-from app.api.schemas import StrictModel
+from app.api.schemas import BackfillSettings, StrictModel
+from app.core.time import utcnow
 from app.crawling.service import make_queue
 from app.db.models import Job, NewsArticle, SourceState
 from app.services.admin_queries import coverage_dto
@@ -153,6 +167,45 @@ async def analyze(body: AnalyzeBatch, request: Request, _admin: Admin):
                 raise ApiError(409, "请先测试并启用实时分析配置")
             ids.append(str(job_id))
     return success({"job_ids": ids})
+
+
+@router.get("/analyses/progress")
+async def analysis_progress(
+    request: Request,
+    _admin: Admin,
+    start_at: AwareDatetime | None = None,
+    end_at: AwareDatetime | None = None,
+):
+    end = end_at or utcnow()
+    start = start_at or end - timedelta(hours=48)
+    if start > end or end > utcnow():
+        raise ApiError(422, "分析范围必须是过去的有效时间区间")
+    resource = resources(request)
+    async with resource.sessions() as session:
+        value = await CredentialStore(resource).current("realtime", session=session)
+        skill = await SkillStore(session).skill("realtime")
+        pin = (
+            {
+                "config_hash": snapshot_version("realtime", value["config_hash"], skill.hash),
+                "skill_hash": skill.hash,
+            }
+            if value
+            else None
+        )
+        return success(await analysis_range_stats(session, start, end, pin))
+
+
+@router.post("/analyses/backfill")
+async def backfill_analysis(body: BackfillSettings, request: Request, _admin: Admin):
+    resource = resources(request)
+    end = utcnow()
+    if body.start_at > end:
+        raise ApiError(422, "回补起点不能晚于当前时间")
+    async with resource.sessions.begin() as session:
+        count = await enqueue_analysis_range(
+            resource, make_queue(resource), session, body.start_at, end
+        )
+    return success({"start_at": body.start_at, "end_at": end, "submitted": count})
 
 
 @router.get("/news")

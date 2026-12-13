@@ -12,6 +12,8 @@ export interface Job {
   progress: Record<string, unknown>
   last_error: string | null
   news_id: string | null
+  news_title: string | null
+  news_published_at: string | null
   report_date: string | null
   actions: { cancel: boolean, retry: boolean, open_browser: boolean }
   display_progress: { completed: number | null, total: number | null, percent: number | null, stage: string | null }

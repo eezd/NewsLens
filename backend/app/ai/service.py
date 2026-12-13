@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import String, cast, func, select, update
+from sqlalchemy import String, and_, cast, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import load_only
 
@@ -68,9 +68,144 @@ async def enqueue_analysis(resources, queue, session, article, *, historical=Fal
         "historical": historical,
         **pin,
     }
-    return await queue.enqueue(
-        "analyze_news", payload, "analysis:" + digest(payload), session=session
+    # historical 只决定优先级，不能让自动分析与手动回补各生成一份任务。
+    identity = {
+        key: payload[key] for key in ("news_id", "news_revision", "config_hash", "skill_hash")
+    }
+    # 兼容已有 historical 两种去重键及显式重试任务；不重建旧终态任务。
+    existing = await session.scalar(
+        select(Job.id)
+        .where(
+            Job.kind == "analyze_news",
+            Job.payload["news_id"].astext == str(article.id),
+            Job.payload["news_revision"].as_integer() == article.revision,
+            Job.payload["config_hash"].astext == pin["config_hash"],
+            Job.payload["skill_hash"].astext == pin["skill_hash"],
+        )
+        .limit(1)
     )
+    if existing:
+        return existing
+    return await queue.enqueue(
+        "analyze_news", payload, "analysis:" + digest(identity), session=session
+    )
+
+
+def current_analysis_exists():
+    return (
+        select(NewsAnalysis.id)
+        .where(
+            NewsAnalysis.news_id == NewsArticle.id,
+            NewsAnalysis.news_revision == NewsArticle.revision,
+            NewsAnalysis.is_current.is_(True),
+            NewsAnalysis.status == "published",
+        )
+        .exists()
+    )
+
+
+def analysis_attempted(pin):
+    # 所有历史/实时任务和终态均参与去重；失败、取消不自动重试。
+    return (
+        select(Job.id)
+        .where(
+            Job.kind == "analyze_news",
+            Job.payload["news_id"].astext == cast(NewsArticle.id, String),
+            Job.payload["news_revision"].as_integer() == NewsArticle.revision,
+            Job.payload["config_hash"].astext == pin["config_hash"],
+            Job.payload["skill_hash"].astext == pin["skill_hash"],
+        )
+        .exists()
+    )
+
+
+def analysis_candidates(start, end, pin):
+    return (
+        select(NewsArticle)
+        .where(
+            NewsArticle.published_at >= start,
+            NewsArticle.published_at <= end,
+            NewsArticle.content_status == "ready",
+            NewsArticle.body_text.is_not(None),
+            NewsArticle.body_text != "",
+            news_scope_clause(),
+            ~current_analysis_exists(),
+            ~analysis_attempted(pin),
+        )
+        .order_by(NewsArticle.published_at.desc(), NewsArticle.id)
+    )
+
+
+async def enqueue_analysis_range(resources, queue, session, start, end):
+    pin = await CredentialStore(resources).pin("realtime", session)
+    if not pin:
+        raise ApiError(409, "请先测试并启用实时分析配置")
+    # 这里只写持久队列，不调用模型。正文在分批读取时加载，不在API中分析。
+    statement = analysis_candidates(start, end, pin).execution_options(yield_per=100)
+    count = 0
+    async for article in await session.stream_scalars(statement):
+        await enqueue_analysis(resources, queue, session, article, historical=True, pinned=pin)
+        count += 1
+    return count
+
+
+async def analysis_range_stats(session, start, end, pin):
+    done = current_analysis_exists()
+    scope = news_scope_clause()
+    ready = and_(
+        scope,
+        NewsArticle.content_status == "ready",
+        NewsArticle.body_text.is_not(None),
+        NewsArticle.body_text != "",
+    )
+    latest = (
+        (
+            select(Job.status)
+            .where(
+                Job.kind == "analyze_news",
+                Job.payload["news_id"].astext == cast(NewsArticle.id, String),
+                Job.payload["news_revision"].as_integer() == NewsArticle.revision,
+                Job.payload["config_hash"].astext == pin["config_hash"],
+                Job.payload["skill_hash"].astext == pin["skill_hash"],
+            )
+            .order_by(Job.enqueued_at.desc(), Job.id.desc())
+            .limit(1)
+            .correlate(NewsArticle)
+            .scalar_subquery()
+        )
+        if pin
+        else None
+    )
+    metrics = {
+        "total": func.count(),
+        "ready": func.count().filter(ready),
+        "analysed": func.count().filter(ready, done),
+        "missing_content": func.count().filter(scope, ~ready),
+        "excluded": func.count().filter(~scope),
+    }
+    for status in ("queued", "running", "failed", "cancelled", "succeeded"):
+        metrics[status] = (
+            func.count().filter(ready, ~done, latest == status)
+            if pin
+            else func.count().filter(False)
+        )
+    metrics["unsubmitted"] = (
+        func.count().filter(ready, ~done, latest.is_(None))
+        if pin
+        else func.count().filter(ready, ~done)
+    )
+    row = (
+        (
+            await session.execute(
+                select(*[value.label(key) for key, value in metrics.items()])
+                .select_from(NewsArticle)
+                .where(NewsArticle.published_at >= start, NewsArticle.published_at <= end)
+            )
+        )
+        .mappings()
+        .one()
+    )
+    return {"start_at": start, "end_at": end, "counts": dict(row)}
 
 
 async def report_inputs(session, day: date):
@@ -228,7 +363,11 @@ class AIService:
             )
         elif schema is NewsAnalysisResultV2:
             system += "\n" + ANALYSIS_CONTRACT
+        if not await self.queue.progress(lease, {"stage": "正在请求模型分析"}):
+            raise AIError("LEASE_LOST")
         response = await client.complete(system, encode(data), budget=REALTIME)
+        if not await self.queue.progress(lease, {"stage": "正在校验并保存分析"}):
+            raise AIError("LEASE_LOST")
         try:
             result = schema.model_validate_json(response.text).model_dump(mode="json")
             if scored:
@@ -416,33 +555,10 @@ class AIService:
                 await self.credentials.pin("realtime", session) if rt and rt["enabled"] else None
             )
             if rt_pin:
+                now = utcnow()
                 rows = (
                     await session.scalars(
-                        select(NewsArticle)
-                        .where(
-                            NewsArticle.content_status == "ready",
-                            news_scope_clause(),
-                            NewsArticle.fetched_at >= self.credentials.activated(rt),
-                            ~select(Job.id)
-                            .where(
-                                Job.kind == "analyze_news",
-                                Job.payload["news_id"].astext == cast(NewsArticle.id, String),
-                                Job.payload["news_revision"].as_integer() == NewsArticle.revision,
-                                Job.payload["config_hash"].astext == rt_pin["config_hash"],
-                                Job.payload["skill_hash"].astext == rt_pin["skill_hash"],
-                            )
-                            .exists(),
-                            ~select(NewsAnalysis.id)
-                            .where(
-                                NewsAnalysis.news_id == NewsArticle.id,
-                                NewsAnalysis.news_revision == NewsArticle.revision,
-                                NewsAnalysis.is_current.is_(True),
-                                NewsAnalysis.status == "published",
-                            )
-                            .exists(),
-                        )
-                        .order_by(NewsArticle.fetched_at, NewsArticle.id)
-                        .limit(100)
+                        analysis_candidates(now - timedelta(hours=48), now, rt_pin).limit(100)
                     )
                 ).all()
                 for article in rows:

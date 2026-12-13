@@ -21,6 +21,9 @@ const fixture = vi.hoisted(() => ({
   authWait: undefined as undefined | (() => Promise<void>),
   loginSaveFailure: false,
   newsDiscarded: false,
+  queueEmpty: false,
+  queueFail: false,
+  queueWait: undefined as undefined | (() => Promise<void>),
   wait: undefined as undefined | (() => Promise<void>)
 }))
 vi.mock("@/router/config", async () => {
@@ -28,7 +31,7 @@ vi.mock("@/router/config", async () => {
   return { DASHBOARD_PATH: "/dashboard", routerConfig: { history: createMemoryHistory(), dynamic: true } }
 })
 const skill = { revision: 2, content: "<script>not executed</script>\n# 规则正文", hash: "a".repeat(64), created_at: "2026-11-01T00:00:00Z", created_by: "test-admin", change_note: "修改规则", rollback_from: null, deleted_at: null, origin: "custom" }
-const job = { id: "job-1", kind: "analyze_news", source: "cls", status: "failed", priority: 20, attempts: 1, enqueued_at: "2026-11-01T00:00:00Z", completed_at: null, progress: {}, last_error: "UpstreamError", news_id: "news-1", report_date: null, actions: { cancel: false, retry: true, open_browser: false }, display_progress: { completed: 2, total: null, percent: null, stage: "等待上游" } }
+const job = { id: "job-1", kind: "analyze_news", source: "cls", news_title: "正在分析的新闻标题", news_published_at: "2026-11-01T00:00:00Z", status: "failed", priority: 20, attempts: 1, enqueued_at: "2026-11-01T00:00:00Z", completed_at: null, progress: {}, last_error: "UpstreamError", news_id: "news-1", report_date: null, actions: { cancel: false, retry: true, open_browser: false }, display_progress: { completed: 2, total: null, percent: null, stage: "等待上游" } }
 const analysis = { id: "analysis-1", source: "cls", source_url: "javascript:alert(1)", published_at: "2026-11-01T00:00:00Z", generated_at: "2026-11-01T01:00:00Z", result: { title: "真实夹具标题", summary: "事实摘要", key_points: ["事实"], impact: ["影响"], uncertainties: ["不确定"], tags: [], importance: null, category: null } }
 const news = { id: "news-1", title: "正文完整新闻", source: "cls", canonical_url: "https://www.cls.cn/detail/1", published_at: "2026-11-01T00:00:00Z", fetched_at: "2026-11-01T00:01:00Z", content_status: "ready", revision: 1, body_length: 210, analysis_status: "failed", analysis_id: null, summary: null, category: null, importance: null, latest_job: job }
 const coverage = () => ({ complete: true, analyses: 2, articles: 2, selected: 1, filtered: 1, enabled_sources: ["cls"], scanned_sources: ["cls"], pending_details: 0, restricted_articles: 0, missing_analyses: 0, due: true, blockers: fixture.canGenerate ? [] : ["请先测试并启用日报 AI 配置"], can_generate: fixture.canGenerate })
@@ -72,8 +75,20 @@ vi.mock("axios", async (importOriginal) => {
       if (fixture.conflict) throw new actual.AxiosError("操作失败", "ERR_BAD_RESPONSE", c, undefined, { data: { code: 503, data: null, message: "数据库不可用" }, status: 503, statusText: "Unavailable", headers: {}, config: c })
       fixture.newsDiscarded = true
       data = null
+    } else if (url === "admin/ai/analyses/progress") {
+      data = { start_at: c.params.start_at, end_at: c.params.end_at ?? new Date().toISOString(), counts: { total: 50, ready: 45, analysed: 20, queued: 21, running: 3, unsubmitted: 0, failed: 1, cancelled: 0, succeeded: 0, missing_content: 4, excluded: 1 } }
+    } else if (url === "admin/ai/analyses/backfill") {
+      await fixture.wait?.()
+      if (fixture.conflict) throw new actual.AxiosError("提交失败", "ERR_BAD_RESPONSE", c, undefined, { data: { code: 409, data: null, message: "请先启用实时分析" }, status: 409, statusText: "Conflict", headers: {}, config: c })
+      data = { start_at: JSON.parse(c.data).start_at, end_at: new Date().toISOString(), submitted: 21 }
     } else if (url === "admin/ai/analyses") {
       data = { job_ids: ["new-job"] }
+    } else if (url === "admin/jobs" && c.params?.kind === "analyze_news" && ["running", "queued"].includes(c.params?.status)) {
+      const empty = fixture.queueEmpty
+      const status = c.params.status
+      await fixture.queueWait?.()
+      if (fixture.queueFail) throw new actual.AxiosError("队列读取失败", "ERR_BAD_RESPONSE", c, undefined, { data: { code: 503, data: null, message: "服务不可用" }, status: 503, statusText: "Unavailable", headers: {}, config: c })
+      data = { items: empty ? [] : [{ ...job, id: `${status}-${c.params.page}`, status }], total: empty ? 0 : status === "running" ? 3 : 24, page: c.params.page, page_size: c.params.page_size, counts: { queued: empty ? 0 : 24, running: empty ? 0 : 3 } }
     } else if (url === "admin/jobs") {
       data = { items: [fixture.loginSaveFailure ? { ...job, kind: "browser_login", last_error: "任务执行失败: JIN10_TOKEN_MISSING" } : job], total: 41, page: c.params?.page ?? 1, page_size: 20, counts: { queued: 24, running: 3, waiting_human: 2, succeeded: 10, failed: 2, cancelled: 0 } }
     } else if (url === "admin/ai/jobs/job-1/retry") {
@@ -155,6 +170,9 @@ beforeEach(async () => {
   fixture.authStatus = "missing"
   fixture.authWait = undefined
   fixture.loginSaveFailure = false
+  fixture.queueEmpty = false
+  fixture.queueFail = false
+  fixture.queueWait = undefined
   fixture.wait = undefined
   await router.replace("/login")
 })
@@ -569,6 +587,145 @@ describe("stitch 页面真实契约与安全边界", () => {
     await click("检查来源与分析覆盖")
     await click("提交正式日报任务")
     expect(fixture.requests.some(row => row.method === "post" && row.url.startsWith("admin/ai/reports/"))).toBe(true)
+  })
+  it("ai 页显示当前逐条分析队列，分页和刷新独立于配置表单", async () => {
+    const view = await render("/admin/ai")
+    const queue = () => view.get(".analysis-queue")
+    expect(queue().text()).toContain("执行中 3")
+    expect(queue().text()).toContain("排队中 24")
+    expect(queue().text()).toContain("running-1")
+    expect(queue().text()).toContain("财联社")
+    expect(queue().text()).toContain("等待上游")
+    expect(queue().find(".el-progress").exists()).toBe(false)
+    expect(queue().get("a").attributes("href")).toBe("/admin/jobs")
+    await view.get("input[type='password']").setValue("unsaved-local-key")
+    await queue().get("button[aria-pressed='false']").trigger("click")
+    await flushPromises()
+    await click("下一页")
+    expect(fixture.requests.filter(row => row.url === "admin/jobs").at(-1)?.params).toMatchObject({ kind: "analyze_news", status: "queued", page: 2, page_size: 10 })
+    expect(queue().text()).toContain("queued-2")
+    await click("刷新分析队列")
+    expect(view.get<HTMLInputElement>("input[type='password']").element.value).toBe("unsaved-local-key")
+    expect(fixture.requests.filter(row => row.url === "admin/ai/settings")).toHaveLength(1)
+    expect(fixture.requests.every(row => row.method === "get")).toBe(true)
+    expect(queue().text()).toContain("正在分析的新闻标题")
+    expect(queue().text()).toContain("发布时间")
+    expect(queue().text()).toContain("已分析 20 / 45")
+    expect(queue().findAll("button").some(button => /重试/.test(button.text()))).toBe(false)
+    await queue().get("button[aria-pressed='false']").trigger("click")
+    await flushPromises()
+    expect(fixture.requests.filter(row => row.url === "admin/jobs").at(-1)?.params.page).toBe(1)
+  })
+  it("分析队列每5秒刷新，隐藏页面或换会话后暂停并在离页清理", async () => {
+    const interval = vi.spyOn(globalThis, "setInterval")
+    const clear = vi.spyOn(globalThis, "clearInterval")
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false)
+    const view = await render("/admin/ai")
+    const index = interval.mock.calls.findIndex(call => call[1] === 5000)
+    expect(index).toBeGreaterThanOrEqual(0)
+    const poll = interval.mock.calls[index]![0]
+    if (typeof poll !== "function") throw new Error("缺少队列刷新回调")
+    const count = () => fixture.requests.filter(row => row.url === "admin/jobs").length
+    const before = count()
+    poll()
+    await flushPromises()
+    expect(count()).toBe(before + 1)
+    hidden.mockReturnValue(true)
+    poll()
+    await flushPromises()
+    expect(count()).toBe(before + 1)
+    hidden.mockReturnValue(false)
+    useUserStore().resetToken()
+    poll()
+    await flushPromises()
+    expect(count()).toBe(before + 1)
+    view.unmount()
+    expect(clear).toHaveBeenCalledWith(interval.mock.results[index]!.value)
+  })
+  it("分析回补默认48小时并固定提交范围，不读取配置或覆盖Key", async () => {
+    const view = await render("/admin/ai")
+    const input = view.get<HTMLInputElement>("input[aria-label='分析回补起点']")
+    const start = new Date(`${input.element.value}+08:00`).getTime()
+    expect(Math.abs(Date.now() - start - 48 * 3600_000)).toBeLessThan(10_000)
+    const secret = view.findAll("input[type='password']")[0]!
+    await secret.setValue("backfill-unsaved-key")
+    await click("开始回补分析")
+    const sent = fixture.requests.find(row => row.url === "admin/ai/analyses/backfill")!
+    expect(JSON.parse(String(sent.data))).toEqual({ start_at: new Date(start).toISOString() })
+    expect(view.get(".analysis-queue").text()).toContain("已提交 21 篇")
+    const stats = fixture.requests.filter(row => row.url === "admin/ai/analyses/progress").at(-1)!
+    expect(stats.params.end_at).toBeTruthy()
+    expect((secret.element as HTMLInputElement).value).toBe("backfill-unsaved-key")
+    expect(fixture.requests.filter(row => row.url === "admin/ai/settings")).toHaveLength(1)
+    expect(fixture.requests.some(row => row.method === "put")).toBe(false)
+  })
+  it("分析回补拒绝未来时间，服务端失败后不伪造入队成功", async () => {
+    const view = await render("/admin/ai")
+    const input = view.get("input[aria-label='分析回补起点']")
+    await input.setValue("2099-01-01T08:00:00")
+    await click("开始回补分析")
+    expect(view.text()).toContain("请选择不晚于当前时刻")
+    expect(fixture.requests.some(row => row.url === "admin/ai/analyses/backfill")).toBe(false)
+    await input.setValue("2026-11-01T08:00:00")
+    fixture.conflict = true
+    await click("开始回补分析")
+    expect(view.text()).toContain("回补提交失败")
+    expect(view.text()).not.toContain("已提交 21 篇")
+  })
+  it.each(["session", "unmount"])("分析回补%s后拒绝旧提交结果写回", async (exit) => {
+    const view = await render("/admin/ai")
+    const gate = deferred<void>()
+    fixture.wait = () => gate.promise
+    await click("开始回补分析")
+    const before = fixture.requests.filter(row => row.url === "admin/ai/analyses/progress").length
+    if (exit === "session") useUserStore().resetToken()
+    else view.unmount()
+    gate.resolve()
+    await flushPromises()
+    expect(fixture.requests.filter(row => row.url === "admin/ai/analyses/progress")).toHaveLength(before)
+    if (exit === "session") expect(view.text()).not.toContain("已提交 21 篇")
+  })
+  it("分析队列明确区分空队列与读取失败，可独立刷新恢复", async () => {
+    fixture.queueEmpty = true
+    const view = await render("/admin/ai")
+    expect(view.get(".analysis-queue").text()).toContain("当前没有执行中的分析任务")
+    fixture.queueFail = true
+    await click("刷新分析队列")
+    expect(view.get(".analysis-queue").text()).toContain("分析队列读取失败")
+    expect(view.get(".analysis-queue").text()).not.toContain("当前没有执行中的分析任务")
+    fixture.queueFail = false
+    fixture.queueEmpty = false
+    await click("刷新分析队列")
+    expect(view.get(".analysis-queue").text()).toContain("running-1")
+  })
+  it("分析队列旧状态请求不能覆盖新筛选", async () => {
+    const view = await render("/admin/ai")
+    const gate = deferred<void>()
+    fixture.queueWait = () => gate.promise
+    await click("刷新分析队列")
+    expect(view.get(".analysis-queue").text()).toContain("正在读取分析队列")
+    fixture.queueWait = undefined
+    await view.get(".analysis-queue button[aria-pressed='false']").trigger("click")
+    await flushPromises()
+    gate.resolve()
+    await flushPromises()
+    expect(view.get(".analysis-queue").text()).toContain("queued-1")
+    expect(view.get(".analysis-queue").text()).not.toContain("running-1")
+  })
+  it.each(["session", "unmount"])("分析队列%s后拒绝旧响应写回", async (exit) => {
+    const view = await render("/admin/ai")
+    const gate = deferred<void>()
+    fixture.queueWait = () => gate.promise
+    await click("刷新分析队列")
+    if (exit === "session") {
+      useUserStore().setToken("new-isolated-token")
+    } else {
+      view.unmount()
+      wrapper = undefined
+    }
+    gate.resolve()
+    await flushPromises()
+    expect(view.text()).not.toContain("running-1")
   })
   it("队列显示后端全量 counts，不用当前页造统计或无总量百分比", async () => {
     const view = await render("/admin/jobs")

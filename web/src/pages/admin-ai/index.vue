@@ -12,6 +12,7 @@ import {
 import { usePageRequest } from "@@/composables/usePageRequest"
 import { isAxiosError, isCancel } from "axios"
 import { useUserStore } from "@/pinia/stores/user"
+import AnalysisQueue from "./components/AnalysisQueue.vue"
 
 interface FormState {
   saved: string
@@ -242,7 +243,7 @@ watch(() => user.getSessionVersion(), () => {
           </router-link>
         </div>
       </el-card>
-    </div><aside class="notice">
+    </div><AnalysisQueue /><aside class="notice">
       <h3>安全与验证</h3><p>Key 仅加密保存，不回显、不持久化到浏览器。模型必须从上游列表选择；模型列表不能证明思考强度兼容性。配置测试通过后方可启用。</p><p>Qwen 3.5 2B 量化仅支持 OpenAI Chat 与关闭思考。服务端通过真实请求验证零推理 token，不依据模型名称推断。</p><p>SKILL 可在线编辑，版本只影响未来任务，不更改已排队的固定快照，也不代表重新通过模型测试。</p>
     </aside>
   </div>

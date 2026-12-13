@@ -254,7 +254,9 @@ async def test_recomputes_weighted_score_before_persistence(monkeypatch, version
         __call__ = staticmethod(opened)
         begin = staticmethod(opened)
 
-    instance = AIService(SimpleNamespace(sessions=Sessions()), None)
+    instance = AIService(
+        SimpleNamespace(sessions=Sessions()), SimpleNamespace(progress=AsyncMock(return_value=True))
+    )
     output = result(importance=2, content_importance=3)
     if version == 4:
         output["event"]["stage"] = "confirmed"
