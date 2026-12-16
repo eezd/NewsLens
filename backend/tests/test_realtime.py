@@ -221,6 +221,7 @@ async def test_wscn_api_preview_is_not_fulltext(flag):
     http = SimpleNamespace(json=AsyncMock(return_value={"code": 20000, "data": row}))
     item = await WallstreetAdapter().detail(http, None, article(1))
     assert item.status == "restricted" and item.body is None
+    assert item.paid == (flag != "unshow_content_short")
 
 
 async def test_wscn_api_rejection_is_not_deletion():

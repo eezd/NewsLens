@@ -107,6 +107,7 @@ async def test_wallstreet_fulltext_and_paid_preview():
     item = await WallstreetAdapter().detail(http, None, article())
     assert item.status == "ready" and item.body == "Full body"
     item.status = "restricted"
+    item.raw["is_paid"] = True
     await WallstreetAdapter().detail(http, None, item)
     assert http.json.await_count == 1 and item.error == "PAID_CONTENT"
     http.json.assert_awaited_once_with("https://api.wscn.net/apiv1/content/articles/12?extract=1")

@@ -8,6 +8,7 @@ from lxml import html
 from app.core.time import SHANGHAI
 from app.crawling.jin10 import Jin10AccessDenied, news_id
 from app.crawling.transport import CrawlError
+from app.services.news_scope import PAID_ERRORS
 
 
 @dataclass
@@ -21,6 +22,10 @@ class Article:
     status: str = "pending"
     error: str | None = None
     raw: dict = field(default_factory=dict)
+
+    @property
+    def paid(self):
+        return self.error in PAID_ERRORS
 
     def __post_init__(self):
         if (
@@ -78,6 +83,10 @@ class WallstreetAdapter:
                 if item["resource_type"] != "article":
                     continue
                 row = item["resource"]
+                paid = any(
+                    row.get(key) is True
+                    for key in ("is_paid", "is_need_pay", "is_priced", "is_trial")
+                )
                 articles.append(
                     Article(
                         str(row["id"]),
@@ -85,8 +94,8 @@ class WallstreetAdapter:
                         row["title"],
                         stamp(row["display_time"]),
                         author=row.get("author", {}).get("display_name"),
-                        status="restricted" if row.get("is_paid") else "pending",
-                        raw={"is_paid": bool(row.get("is_paid"))},
+                        status="restricted" if paid else "pending",
+                        raw={"is_paid": paid},
                     )
                 )
             next_cursor = result.get("next_cursor")
@@ -96,7 +105,9 @@ class WallstreetAdapter:
 
     async def detail(self, http, browser, article: Article) -> Article:
         if article.status == "restricted":
-            article.error = "PAID_CONTENT"
+            if article.raw.get("is_paid") is True:
+                article.error = "PAID_CONTENT"
+            article.body = None
             return article
         data = await http.json(
             f"https://api.wscn.net/apiv1/content/articles/{article.source_item_id}?extract=1"
@@ -111,8 +122,10 @@ class WallstreetAdapter:
             flags = ("is_need_pay", "is_priced", "is_trial", "unshow_content_short")
             if any(type(row.get(key)) is not bool for key in flags):
                 raise CrawlError("DETAIL_STRUCTURE_CHANGED")
-            if any(row[key] for key in flags):
-                article.status, article.error = "restricted", "PAID_CONTENT"
+            if any(row[key] for key in flags) or row.get("is_paid") is True:
+                paid = any(row[key] for key in flags[:3]) or row.get("is_paid") is True
+                article.status = "restricted"
+                article.error = "PAID_CONTENT" if paid else "ACCESS_RESTRICTED"
                 article.body = None
                 return article
             article.title = row["title"]
@@ -136,6 +149,7 @@ class ClsAdapter:
         for row in data:
             if row.get("is_ad"):
                 continue
+            paid = row.get("isFree") is False or row.get("is_free") is False
             # 外链文章也保存可追踪的本站详情；未验证外站不自动扩展访问范围。
             articles.append(
                 Article(
@@ -144,11 +158,15 @@ class ClsAdapter:
                     row["title"],
                     stamp(row["ctime"]),
                     author=row.get("source"),
+                    error="PAID_CONTENT" if paid else None,
+                    status="restricted" if paid else "pending",
                 )
             )
         return Listing(articles, int(cursor or 1) + 1, exhausted=not data)
 
     async def detail(self, http, browser, article: Article) -> Article:
+        if article.paid:
+            return article
         _, content = await http.get(article.source_url)
         root = html.fromstring(content)
         nodes = root.xpath('//script[@id="__NEXT_DATA__"]/text()')
@@ -160,7 +178,9 @@ class ClsAdapter:
             article.published_at = stamp(row["ctime"])
             if row.get("isFree") is not True:
                 article.status = "restricted"
-                article.error = "ACCESS_RESTRICTED"
+                article.error = (
+                    "PAID_CONTENT" if row.get("isFree") is False else "ACCESS_RESTRICTED"
+                )
             else:
                 article.body = text_content(row["content"])
                 if not article.body:
@@ -179,11 +199,19 @@ class Jin10Adapter:
         access = row.get("access", {})
         if not isinstance(access, dict):
             raise CrawlError("DETAIL_STRUCTURE_CHANGED")
-        return bool(
-            any(row.get(flag) for flag in ("vip", "elite_vip", "super_vip", "plus"))
-            or access.get("has_products")
-            or access.get("products")
-        )
+        flags = [row.get(name) for name in ("vip", "elite_vip", "super_vip", "plus")]
+        flags.append(access.get("has_products"))
+        products = access.get("products", [])
+        if (
+            any(
+                value is not None and (type(value) not in (bool, int) or value not in (0, 1))
+                for value in flags
+            )
+            or not isinstance(products, list)
+            or any(not isinstance(p, str) or not p.strip() for p in products)
+        ):
+            raise CrawlError("DETAIL_STRUCTURE_CHANGED")
+        return any(flags) or bool(products)
 
     @staticmethod
     def exclude_paid(article):

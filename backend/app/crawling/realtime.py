@@ -156,7 +156,7 @@ async def collect_realtime(service, lease, payload, store, state):
                     coverage_ranges=[[a.isoformat(), b.isoformat()] for a, b in ranges],
                     error="HISTORY_WINDOW_EXHAUSTED" if gap else None,
                 )
-                saved += len(articles)
+                saved += sum(not item.paid for item in articles)
                 if batch < 2 or done:
                     await store.save(articles, checkpoint, start)
                 if gap:

@@ -365,17 +365,44 @@ class AIService:
             system += "\n" + ANALYSIS_CONTRACT
         if not await self.queue.progress(lease, {"stage": "正在请求模型分析"}):
             raise AIError("LEASE_LOST")
-        response = await client.complete(system, encode(data), budget=REALTIME)
-        if not await self.queue.progress(lease, {"stage": "正在校验并保存分析"}):
-            raise AIError("LEASE_LOST")
-        try:
-            result = schema.model_validate_json(response.text).model_dump(mode="json")
-            if scored:
-                result["importance"] = weighted_importance(
-                    result["content_importance"], data["source_weight"]
+        usage = {}
+        for attempt in range(2):
+            response = await client.complete(system, encode(data), budget=REALTIME)
+            if not await self.queue.progress(lease, {"stage": "正在校验并保存分析"}):
+                raise AIError("LEASE_LOST")
+            for key, count in response.usage.items():
+                usage[key] = usage.get(key, 0) + count
+            try:
+                result = schema.model_validate_json(response.text).model_dump(mode="json")
+                break
+            except ValidationError as error:
+                # 只报告受信任的字段名及校验类型。未知字段名和错误内容可能含原文。
+                issue = error.errors(include_input=False, include_context=False, include_url=False)[
+                    0
+                ]
+                field = next(iter(issue["loc"]), None)
+                field = field if field in schema.model_fields else "json"
+                reason = issue["type"]
+                logging.getLogger("newslens").warning(
+                    "ANALYSIS_SCHEMA_INVALID field=%s reason=%s attempt=%d",
+                    field,
+                    reason,
+                    attempt + 1,
                 )
-        except ValidationError as error:
-            raise AIError("ANALYSIS_SCHEMA_INVALID") from error
+                if attempt or schema is not NewsAnalysisResultV4:
+                    raise AIError("ANALYSIS_SCHEMA_INVALID") from None
+                if not await self.queue.progress(
+                    lease, {"stage": "正在重新生成分析（格式校验失败）"}
+                ):
+                    raise AIError("LEASE_LOST") from None
+                system += (
+                    f"\n上一次输出未通过校验（{field}: {reason}）。"
+                    "请依据原文重新生成完整 JSON，逐项检查字段类型、数量和枚举。"
+                )
+        if scored:
+            result["importance"] = weighted_importance(
+                result["content_importance"], data["source_weight"]
+            )
         async with self.resources.sessions.begin() as session:
             await owned(session, lease)
             current = await session.get(NewsArticle, news_id, with_for_update=True)
@@ -401,7 +428,7 @@ class AIService:
                 model_id=value["config"]["model_id"],
                 reasoning_effort=value["config"]["reasoning_effort"],
                 result=result,
-                usage=response.usage,
+                usage=usage,
                 status="published",
                 is_current=True,
                 generated_at=utcnow(),

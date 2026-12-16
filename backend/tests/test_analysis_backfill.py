@@ -21,7 +21,12 @@ PIN = {"config_hash": "a" * 64, "skill_hash": "b" * 64}
 
 def article():
     return SimpleNamespace(
-        id=uuid4(), revision=1, content_status="ready", body_text="正文", source="cls"
+        raw_payload={},
+        id=uuid4(),
+        revision=1,
+        content_status="ready",
+        body_text="正文",
+        source="cls",
     )
 
 
@@ -102,7 +107,10 @@ async def test_tick_uses_rolling_publication_window_and_limits_after_exclusions(
     assert "discarded" in compiled.params.values()
 
 
-@pytest.mark.parametrize("lease_results, calls", [([False], 0), ([True, False], 1)])
+@pytest.mark.parametrize(
+    "lease_results, calls",
+    [([False], 0), ([True, False], 1), ([True, True, False], 1), ([True, True, True, False], 2)],
+)
 async def test_analysis_progress_checks_lease_before_request_and_save(lease_results, calls):
     item = article()
     item.title = "标题"
@@ -112,9 +120,12 @@ async def test_analysis_progress_checks_lease_before_request_and_save(lease_resu
     )
     queue = SimpleNamespace(progress=AsyncMock(side_effect=lease_results))
     instance = service.AIService(SimpleNamespace(sessions=sessions(session)), queue)
-    complete = AsyncMock(return_value=SimpleNamespace(text="{}"))
+    complete = AsyncMock(return_value=SimpleNamespace(text="{}", usage={}))
     instance.context = AsyncMock(
-        return_value=({"skill": {"content": "规则"}}, SimpleNamespace(complete=complete))
+        return_value=(
+            {"skill": {"content": "规则"}, "analysis_schema_version": 4},
+            SimpleNamespace(complete=complete),
+        )
     )
     with pytest.raises(AIError, match="LEASE_LOST"):
         await instance.analyze(None, {"news_id": str(item.id), "news_revision": 1, **PIN})

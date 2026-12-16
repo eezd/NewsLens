@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
@@ -70,9 +71,14 @@ async def test_paid_listing_never_requests_detail_even_with_credentials(marker):
         ("jin10", {"more": True, "error": "ENTITLEMENT_UNVERIFIED"}, True),
         ("jin10", {}, True),
         ("cls", {"products_required": True}, True),
+        ("cls", {"isFree": False}, False),
+        ("cls", {"error": "ACCESS_RESTRICTED"}, True),
+        ("wallstreetcn", {"is_paid": True}, False),
+        ("wallstreetcn", {"error": "PAID_CONTENT"}, False),
+        ("wallstreetcn", {"is_paid": "false"}, True),
     ],
 )
-async def test_scope_and_enqueue_skip_only_explicit_jin10_paid(source, raw, expected):
+async def test_scope_and_enqueue_skip_only_explicit_paid(source, raw, expected):
     article = SimpleNamespace(
         source=source, raw_payload=raw, content_status="ready", body_text="正文"
     )
@@ -156,9 +162,11 @@ async def test_all_paid_pages_advance_to_floor_without_missing_detail_blocker(mo
     client.detail.assert_not_awaited()
 
 
-async def test_existing_paid_body_is_preserved_when_excluded():
+async def test_existing_paid_body_and_analysis_are_deleted():
     start = datetime(2026, 11, 1, tzinfo=UTC)
     existing = SimpleNamespace(
+        id=uuid4(),
+        published_at=start,
         source="jin10",
         raw_payload={"products": ["plus"]},
         body_text="已保存的旧正文",
@@ -168,6 +176,7 @@ async def test_existing_paid_body_is_preserved_when_excluded():
     )
     session = SimpleNamespace(
         execute=AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: existing)),
+        delete=AsyncMock(),
         flush=AsyncMock(),
     )
 
@@ -188,8 +197,40 @@ async def test_existing_paid_body_is_preserved_when_excluded():
         raw={"products_required": True},
     )
     await store.save([article], None, start)
-    assert existing.body_text == "已保存的旧正文"
-    assert existing.content_status == "ready"
-    assert existing.content_hash == "a" * 64 and existing.revision == 3
-    assert existing.raw_payload["products_required"] is True
-    assert not in_news_scope(existing)
+    session.delete.assert_awaited_once_with(existing)
+    assert any(
+        "DELETE FROM news_analyses" in str(call.args[0]) for call in session.execute.await_args_list
+    )
+
+
+async def test_paid_marker_skips_detail_only_for_matching_source():
+    from app.crawling.store import paid_key
+
+    session = SimpleNamespace(scalars=AsyncMock(side_effect=[[paid_key("cls", "12")], []]))
+
+    @asynccontextmanager
+    async def opened():
+        yield session
+
+    store = CrawlStore(
+        SimpleNamespace(sessions=opened), None, SimpleNamespace(kind="crawl_backfill"), "cls"
+    )
+    assert await store.discarded_ids(
+        [SimpleNamespace(source_item_id="12"), SimpleNamespace(source_item_id="13")]
+    ) == {"12"}
+    assert paid_key("cls", "12") != paid_key("jin10", "12")
+
+
+async def test_listed_paid_markers_skip_http_for_both_sources():
+    from app.crawling.adapters import ClsAdapter, WallstreetAdapter
+
+    row = {"id": 12, "title": "Title", "ctime": 1700000000, "isFree": False}
+    browser = SimpleNamespace(cls_listing=AsyncMock(return_value=[row]))
+    wall_row = {"id": 12, "title": "Title", "display_time": 1700000000, "is_priced": True}
+    data = {"items": [{"resource_type": "article", "resource": wall_row}], "item_count": 1}
+    http = SimpleNamespace(json=AsyncMock(return_value={"code": 20000, "data": data}))
+    for adapter in (ClsAdapter(), WallstreetAdapter()):
+        listing = await adapter.listing(http, browser)
+        item = await adapter.detail(None, None, listing.articles[0])
+        assert item.paid and item.body is None
+    assert http.json.await_count == 1

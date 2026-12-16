@@ -310,6 +310,7 @@ async def test_queued_analysis_uses_its_snapshot_schema_not_current_skill(
     article = SimpleNamespace(
         id=uuid4(),
         revision=1,
+        raw_payload={},
         content_status="ready",
         body_text="正文",
         title="原文",

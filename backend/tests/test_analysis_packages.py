@@ -219,8 +219,8 @@ def test_v4_stage_and_keyword_contract_keeps_v3_compatible():
         NewsAnalysisResultV4.model_validate({**example, "keywords": list("甲乙丙丁戊己庚")})
 
 
-@pytest.mark.parametrize("version", [3, 4])
-async def test_recomputes_weighted_score_before_persistence(monkeypatch, version):
+@pytest.mark.parametrize("version,invalid", [(3, 0), (4, 0), (4, 1), (4, 2), (3, 1)])
+async def test_recomputes_weighted_score_before_persistence(monkeypatch, version, invalid, caplog):
     from app.ai import service as module
 
     start, _ = day_window(date(2026, 12, 11))
@@ -231,6 +231,7 @@ async def test_recomputes_weighted_score_before_persistence(monkeypatch, version
         title="正文标题",
         body_text="原文",
         published_at=start,
+        raw_payload={},
         content_status="ready",
     )
     inserted = []
@@ -273,7 +274,13 @@ async def test_recomputes_weighted_score_before_persistence(monkeypatch, version
         )
     )
     monkeypatch.setattr(module, "owned", AsyncMock())
-    await instance.analyze(
+    client = instance.context.return_value[1]
+    client.complete.side_effect = [
+        SimpleNamespace(
+            text=json.dumps({**output, "keywords": ["private-input"]}), usage={"input_tokens": 5}
+        )
+    ] * invalid + [SimpleNamespace(text=json.dumps(output), usage={"input_tokens": 8})]
+    pending = instance.analyze(
         None,
         {
             "news_id": str(article.id),
@@ -282,6 +289,17 @@ async def test_recomputes_weighted_score_before_persistence(monkeypatch, version
             "config_hash": "b" * 64,
         },
     )
+    if invalid == 2 or (invalid and version == 3):
+        with pytest.raises(module.AIError, match="ANALYSIS_SCHEMA_INVALID"):
+            await pending
+        assert client.complete.await_count == invalid and not inserted
+        assert "private-input" not in caplog.text
+        return
+    await pending
+    assert inserted[0]["usage"] == {"input_tokens": 8 + 5 * invalid}
+    if invalid:
+        assert "keywords" in caplog.text and "private-input" not in caplog.text
+        assert "private-input" not in client.complete.call_args.args[0]
     assert inserted[0]["result"]["importance"] == 4
     assert inserted[0]["result"]["content_importance"] == 3
     assert inserted[0]["result"]["event"] == output["event"]

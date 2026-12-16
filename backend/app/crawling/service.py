@@ -324,10 +324,9 @@ class CrawlService:
                             [lower.isoformat(), upper.isoformat()] for lower, upper in ranges
                         ],
                         "pending_details": sum(
-                            a.status != "ready" and a.error != "PAID_CONTENT_EXCLUDED"
-                            for a in articles
+                            a.status != "ready" and not a.paid for a in articles
                         ),
-                        "skipped_paid": sum(a.error == "PAID_CONTENT_EXCLUDED" for a in articles),
+                        "skipped_paid": sum(a.paid for a in articles),
                         "error": error,
                     }
                     if source == "jin10":
@@ -336,7 +335,7 @@ class CrawlService:
                         await store.save(articles, checkpoint, start)
                     # 最后一页与后继仍原子保存，但先退出浏览器上下文。
                     # 否则父任务提前终态会让另一个 worker 在 Profile 尚未释放时领取后继。
-                    saved += len(articles)
+                    saved += sum(not item.paid for item in articles)
                     if error:
                         raise CrawlError(error)
                     if covered:

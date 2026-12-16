@@ -1,33 +1,53 @@
-"""新闻范围：金十明确付费内容只留元数据，不参与分析与日报。"""
+"""明确付费内容不进入新闻库。未知访问限制仍保留为完整性缺口。"""
 
 from sqlalchemy import and_, func, not_, or_
 
 from app.db.models import NewsArticle
 
+PAID_ERRORS = ("PAID_CONTENT", "PAID_CONTENT_EXCLUDED")
 
-def in_news_scope(article) -> bool:
-    if article.content_status == "discarded":
-        return False
-    if article.source != "jin10":
+
+def is_paid(source, raw, error=None) -> bool:
+    if (error or raw.get("error")) in PAID_ERRORS:
         return True
-    raw = article.raw_payload or {}
-    return not (
+    if source == "wallstreetcn":
+        return raw.get("is_paid") is True
+    if source == "cls":
+        return raw.get("isFree") is False
+    return source == "jin10" and (
         raw.get("products_required") is True
         or (isinstance(raw.get("products"), list) and bool(raw["products"]))
     )
 
 
-def news_scope_clause(*, include_discarded=False):
-    raw = NewsArticle.raw_payload
-    paid = or_(
-        and_(
-            func.jsonb_typeof(raw["products_required"]) == "boolean",
-            raw["products_required"].as_string() == "true",
-        ),
-        and_(
-            func.jsonb_typeof(raw["products"]) == "array",
-            raw["products"].as_string() != "[]",
-        ),
+def in_news_scope(article) -> bool:
+    return article.content_status != "discarded" and not is_paid(
+        article.source, article.raw_payload or {}
     )
-    scope = not_(and_(NewsArticle.source == "jin10", func.coalesce(paid, False)))
+
+
+def paid_clause():
+    raw = NewsArticle.raw_payload
+    source = NewsArticle.source
+
+    def flag(name, expected):
+        return and_(func.jsonb_typeof(raw[name]) == "boolean", raw[name].astext == expected)
+
+    products = or_(
+        flag("products_required", "true"),
+        and_(func.jsonb_typeof(raw["products"]) == "array", raw["products"].as_string() != "[]"),
+    )
+    return func.coalesce(
+        or_(
+            *(raw["error"].astext == code for code in PAID_ERRORS),
+            and_(source == "wallstreetcn", flag("is_paid", "true")),
+            and_(source == "cls", flag("isFree", "false")),
+            and_(source == "jin10", products),
+        ),
+        False,
+    )
+
+
+def news_scope_clause(*, include_discarded=False):
+    scope = not_(paid_clause())
     return scope if include_discarded else and_(NewsArticle.content_status != "discarded", scope)

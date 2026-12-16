@@ -62,9 +62,9 @@ async def test_sample_is_bounded_idempotent_and_preserves_coverage(
             assert job.status == "succeeded"
             assert job.result == {
                 "source": "cls",
-                "sampled": 3,
+                "sampled": 3 - i,
                 "ready": 2,
-                "restricted": 1,
+                "restricted": 1 - i,
                 "pending": 0,
                 "listing_coverage": "not_checked",
             }
@@ -73,10 +73,18 @@ async def test_sample_is_bounded_idempotent_and_preserves_coverage(
             assert state.backfill_checkpoint == historical
             assert state.last_success_at == published
             rows = (await session.scalars(select(NewsArticle))).all()
-            assert len(rows) == 3 and all(row.revision == 1 for row in rows)
+            assert len(rows) == 2 and all(row.revision == 1 for row in rows)
             assert await session.scalar(select(func.count()).select_from(Job)) == i + 1
         assert await queue.claim("no-continuation") is None
-    assert requests == [("listing", None), ("detail", "0"), ("detail", "1"), ("detail", "2")] * 2
+    assert requests == [
+        ("listing", None),
+        ("detail", "0"),
+        ("detail", "1"),
+        ("detail", "2"),
+        ("listing", None),
+        ("detail", "0"),
+        ("detail", "1"),
+    ]
 
 
 @pytest.mark.parametrize("error", ["RATE_LIMITED", "NETWORK_ERROR", "UPSTREAM_UNAVAILABLE"])
