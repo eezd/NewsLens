@@ -5,8 +5,17 @@
 ## 代码托管
 
 - 公开仓库：<https://git.134333.xyz/eezd/NewsLens>；稳定分支 `main`、开发分支 `dev`。后续日常开发在 `dev` 进行，稳定交付后将 `main` 同步回 `dev`；commit、push、部署仍分别需要明确授权。
-- 当前托管仅同步源码；普通 push 不运行 CI、发布、GitHub 同步或本机部署，尚未配置手动发布/同步工作流。
+- GitHub 分发目标为 [eezd/NewsLens](https://github.com/eezd/NewsLens)。普通 push 不运行 CI、发布、GitHub 同步或本机部署。手动同步从 Gitea 读取 `main` 和 `dev`，分别写入 GitHub 同名分支，保留两条分支各自的历史。未提交或未推送的代码不在同步范围内。
 - `.env`、浏览器 Profile、`var/`、`runtime/`、依赖目录和构建产物不上传。`MEMORY.md` 是本机交接记录，保留在本地；下文对它的引用用于本机运维历史，不属于新克隆仓库必需的运行文件。
+
+### 从 Gitea 手动同步 GitHub
+
+1. 首次接入时，将 `.gitea/workflows/sync-github.yml` 和 `scripts/sync-github.py` 安装到 Gitea 可信 `main`。在 GitHub 目标仓库关闭 Actions，避免两端重复运行。Gitea 需要在线的 `docker` Runner 和可用的 `RELEASE_TOKEN`、`MIRROR_TOKEN` 两个 Actions Secret。前者用于读取 Gitea 源码、草稿与原件及维护已验收镜像的 `latest`，后者使用 GitHub classic PAT，需能核对仓库与 Actions 设置、快进推送和读写 GHCR。不要把本机登录凭据写入项目。
+2. 在 [Gitea Actions](https://git.134333.xyz/eezd/NewsLens/actions) 选择 `Manual GitHub sync (NewsLens)`，从 `main` 手动运行，无需填写参数。控制器仅补齐缺失或可快进的分支及可达的合规 TAG，遇到分叉或同名冲突停止。不会合并 `dev` 到 `main`，也不会构建新版本。
+3. 正式版本需要 Gitea 的六个平台包、`SHA256SUMS`、`build.json`、`release-complete.json` 和已核验的双架构镜像。同步保留原始附件字节，完成证明只留在 Gitea。创建 GitHub 草稿前将正文中本仓库链接转换为 GitHub 链接，源码文件和目录按 Git 快照区分，保留提交、比较区间、查询参数、锚点及其他仓库链接。重跑复核既有内容，不覆盖冲突的正文。
+4. 首次创建 `ghcr.io/eezd/newslens` 时，包默认私有。确认公开范围后在包设置中单独调整为 Public，再重跑工作流验证匿名读取。核对运行结果中的分支、Release 附件和双架构镜像验收状态。无正式版本时仅同步合规 Git 引用，仍会检查两端是否存在未识别的 `latest`。
+
+本地离线回归使用 `python3 -B scripts/test_sync_github.py -v`，通过临时 Git 仓库和模拟 API 检查同步行为，不访问远端。
 
 ## 当前状态（2026-12-11）
 
