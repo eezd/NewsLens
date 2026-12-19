@@ -6,7 +6,8 @@ COPY --from=uv /uv /usr/local/bin/uv
 COPY --from=node /usr/local/ /usr/local/
 COPY --from=go /usr/local/go /usr/local/go
 ENV PATH=/usr/local/go/bin:$PATH PLAYWRIGHT_BROWSERS_PATH=/opt/browsers UV_PYTHON_DOWNLOADS=never HUSKY=0 GOTOOLCHAIN=local
-RUN npm install -g pnpm@12.29.0 && node --version && pnpm --version && go version && uv --version && \
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 && rm -rf /var/lib/apt/lists/* && \
+    npm install -g pnpm@12.29.0 && node --version && pnpm --version && go version && uv --version && \
     useradd -m -u 10001 candidate && mkdir /control && install -d -o 10001 -g 10001 /work /deps
 COPY --chown=10001:10001 backend/ /deps/backend/
 COPY --chown=10001:10001 web/ /deps/web/
