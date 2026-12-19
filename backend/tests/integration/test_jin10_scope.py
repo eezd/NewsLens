@@ -30,6 +30,7 @@ async def test_paid_history_is_excluded_from_reports_analysis_lists_and_detail_r
         for item, status, raw in (
             ("free", "ready", {}),
             ("empty", "pending", {"error": "EMPTY_DETAIL"}),
+            ("restricted", "restricted", {"error": "ACCESS_RESTRICTED"}),
             ("old-vip", "restricted", {"products": ["vip", "super_vip"]}),
             ("old-plus", "ready", {"products": ["plus"]}),
             ("new-paid", "ready", {"products_required": True}),
@@ -75,8 +76,9 @@ async def test_paid_history_is_excluded_from_reports_analysis_lists_and_detail_r
     async with resources.sessions() as session:
         coverage, snapshot, inputs = await report_inputs(session, day)
         assert coverage.pending_details == 1
-        assert coverage.restricted_articles == 0
-        assert coverage.missing_analyses == 1
+        assert coverage.restricted_articles == 1
+        assert coverage.missing_analyses == 2
+        assert coverage.publishable and not coverage.complete
         assert len(snapshot) == len(inputs) == 1
         assert snapshot[0]["news_id"] == str(articles[0].id)
         for limit in (None, 100):
@@ -84,7 +86,7 @@ async def test_paid_history_is_excluded_from_reports_analysis_lists_and_detail_r
             assert [article.source_item_id for _, article in pairs] == ["free"]
         query, _ = news_query()
         rows = (await session.execute(query)).all()
-        assert {row[0].source_item_id for row in rows} == {"free", "empty"}
+        assert {row[0].source_item_id for row in rows} == {"free"}
         retry_rows = (
             await session.scalars(
                 select(NewsArticle).where(
@@ -92,4 +94,4 @@ async def test_paid_history_is_excluded_from_reports_analysis_lists_and_detail_r
                 )
             )
         ).all()
-        assert [row.source_item_id for row in retry_rows] == ["empty"]
+        assert {row.source_item_id for row in retry_rows} == {"empty", "restricted"}

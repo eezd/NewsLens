@@ -11,8 +11,10 @@ from app.ai.skills import ReadableNewsAnalysisResult
 from app.api.errors import ApiError
 from app.core.time import SHANGHAI, day_window, report_due_at, utcnow
 from app.db.models import AppSetting, DailyReport, Job, NewsAnalysis, NewsArticle
-from app.services.news_scope import news_scope_clause
+from app.services.jobs import ai_retry_reason
+from app.services.news_scope import news_scope_clause, visible_news_clause
 from app.services.public import analysis_dto, safe_source_url
+from app.services.reports import Coverage
 
 AnalysisStatus = Literal[
     "discarded",
@@ -50,10 +52,17 @@ def job_dto(job, *, source=None, news_title=None, news_published_at=None):
         for key in ("pages", "articles", "saved", "details", "stage", "source", "level")
         if key in progress and isinstance(progress[key], (int, str))
     }
+    if job.status == "queued" and (reason := ai_retry_reason(job.kind, job.last_error)):
+        due = job.available_at.astimezone(SHANGHAI).strftime("%m-%d %H:%M:%S")
+        clean["stage"] = f"{reason}，预计北京时间 {due} 第 {job.attempts} 次重试"
     completed = total = percent = None
     if isinstance(progress.get("completed"), list) and isinstance(progress.get("nodes"), list):
         # completed 是当前层批次数，nodes 是输入节点数，不是相同单位；不计算百分比。
         clean["completed_batches"] = len(progress["completed"])
+    if job.kind == "build_daily_report" and job.status == "running":
+        level = clean.get("level", 0)
+        stage = "合并分批结果" if level else "归纳入选新闻"
+        clean["stage"] = f"正在{stage}，本轮已完成 {clean.get('completed_batches', 0)} 批"
     if type(progress.get("completed_count")) is int and type(progress.get("total_count")) is int:
         completed, total = progress["completed_count"], progress["total_count"]
         if 0 <= completed <= total and total > 0:
@@ -178,7 +187,10 @@ def news_query():
             ),
         )
         .outerjoin(Job, Job.id == latest)
-        .where(news_scope_clause(include_discarded=True))
+        .where(
+            news_scope_clause(include_discarded=True),
+            visible_news_clause(),
+        )
     )
     return query, state
 
@@ -275,15 +287,6 @@ async def coverage_dto(session, day):
         blockers.append("未到次日 08:00 生成时间")
     if not coverage.enabled_sources:
         blockers.append("没有启用的来源")
-    for source in coverage.enabled_sources:
-        if source not in coverage.scanned_sources:
-            blockers.append(source + " 列表覆盖未完成")
-    if coverage.pending_details:
-        blockers.append(f"{coverage.pending_details} 篇正文待补齐")
-    if coverage.restricted_articles:
-        blockers.append(f"{coverage.restricted_articles} 篇内容受限")
-    if coverage.missing_analyses:
-        blockers.append(f"{coverage.missing_analyses} 篇分析未完成")
     if not snapshot:
         blockers.append("没有可汇总的分析")
     config = await session.get(AppSetting, "ai:daily")
@@ -298,7 +301,7 @@ async def coverage_dto(session, day):
         "articles": len(snapshot) + (coverage.filtered or 0) + coverage.missing_analyses,
         "due": due,
         "blockers": blockers,
-        "can_generate": due and coverage.complete and bool(snapshot) and enabled,
+        "can_generate": due and coverage.publishable and bool(snapshot) and enabled,
     }
 
 
@@ -335,23 +338,26 @@ async def reports_page(session, page, page_size, date_from=None, date_to=None):
             state = job.status
         elif not coverage["due"]:
             state = "not_due"
-        elif not coverage["complete"]:
+        elif not coverage["enabled_sources"]:
             state = "incomplete"
         elif not coverage["selected"]:
             state = "empty"
+        elif coverage["blockers"]:
+            state = "disabled"
         if report:
             # 已发布记录展示发布时的来源覆盖，不把当前开关改写成历史事实。
             selected = len(report.input_snapshot)
             filtered = report.coverage.get("filtered")
-            total = selected + filtered if filtered is not None else None
+            analysed = selected + filtered if filtered is not None else None
+            saved = Coverage.model_validate(report.coverage)
             coverage = {
                 **coverage,
                 **report.coverage,
-                "complete": True,
+                "complete": saved.complete,
                 "selected": selected,
                 "filtered": filtered,
-                "analyses": total,
-                "articles": total,
+                "analyses": analysed,
+                "articles": analysed + saved.missing_analyses if analysed is not None else None,
                 "blockers": [],
                 "can_generate": False,
             }

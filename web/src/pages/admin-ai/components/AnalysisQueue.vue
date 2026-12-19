@@ -81,7 +81,7 @@ onBeforeUnmount(() => clearInterval(timer))
     </div>
     <div class="backfill-form">
       <h3>回补新闻分析</h3>
-      <p>实时 AI 启用后自动补齐最近48小时的分析。也可按新闻发布时间选择更早起点，手动补齐至点击时刻；仅对已有全文的缺失分析入队，不重新采集、不重复已完成项。失败或取消任务请到完整任务页处理，不会自动重试。</p>
+      <p>实时 AI 启用后自动补齐最近48小时的分析。也可按新闻发布时间选择更早起点，手动补齐至点击时刻；仅对已有全文的缺失分析入队，不重新采集、不重复已完成项。上游网络异常或拒绝请求时，任务依次等待 15 秒、1 分钟、2 分钟、6 分钟，之后每 15 分钟重试一次。可在完整任务页取消。</p>
       <label for="analysis-backfill-start">回补起点（北京时间）</label>
       <div class="range-input">
         <el-input id="analysis-backfill-start" v-model="startAt" type="datetime-local" aria-label="分析回补起点" step="1" :disabled="backfillRequest.loading.value" @change="changeRange" />

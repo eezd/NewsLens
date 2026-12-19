@@ -212,7 +212,7 @@ async def test_daily_failed_jobs_do_not_consume_new_work_budget(monkeypatch):
             assert len(keys) == 2  # 历史标志改变不能自动重试失败快照。
             return (
                 SimpleNamespace(id=uuid4(), status="failed")
-                if current_day < first + timedelta(days=8)
+                if current_day >= first + timedelta(days=8)
                 else None
             )
         return None
@@ -236,7 +236,8 @@ async def test_daily_failed_jobs_do_not_consume_new_work_budget(monkeypatch):
         calls.append(args[3])
         return uuid4()
 
-    session = SimpleNamespace(scalar=scalar)
+    previous = [first + timedelta(days=i) for i in range(16)]
+    session = SimpleNamespace(scalar=scalar, scalars=AsyncMock(return_value=previous))
 
     @asynccontextmanager
     async def begin():
@@ -250,4 +251,4 @@ async def test_daily_failed_jobs_do_not_consume_new_work_budget(monkeypatch):
     monkeypatch.setattr(module, "report_inputs", inputs)
     monkeypatch.setattr(module, "enqueue_daily", enqueue)
     await service.tick()
-    assert calls == [first + timedelta(days=i) for i in range(8, 16)]
+    assert calls == [first + timedelta(days=i) for i in reversed(range(8))]

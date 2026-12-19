@@ -22,6 +22,7 @@ class Article:
     status: str = "pending"
     error: str | None = None
     raw: dict = field(default_factory=dict)
+    count_empty_retry: bool = True
 
     @property
     def paid(self):

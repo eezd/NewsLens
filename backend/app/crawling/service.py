@@ -13,6 +13,7 @@ from app.crawling.browser import BrowserRuntime
 from app.crawling.coverage import completed_ranges, merge_ranges
 from app.crawling.jin10 import ADAPTER_VERSION, Jin10ApiClient
 from app.crawling.jin10_auth import Jin10CredentialStore
+from app.crawling.realtime import empty_detail_due
 from app.crawling.store import CrawlStore
 from app.crawling.transport import CrawlError, HttpTransport, SourceLimiter
 from app.db.models import Job, NewsArticle, SourceState
@@ -170,7 +171,10 @@ class CrawlService:
         store = CrawlStore(self.resources, self.queue, lease, source)
         state = await store.state()
         eligible = NewsArticle.content_status == "pending"
-        if source == "jin10":
+        automatic = payload.get("empty_only", False)
+        if automatic:
+            eligible = empty_detail_due(utcnow())
+        elif source == "jin10":
             credential = await Jin10CredentialStore(self.resources).credential()
             eligible = or_(
                 eligible,
@@ -195,6 +199,8 @@ class CrawlService:
                     .limit(20)
                 )
             ).all()
+        if not rows:
+            return {"source": source, "retried": 0}
         articles = []
         async with self.runtime(source, lease, store, state) as (adapter, http, browser):
             for row in rows:
@@ -203,13 +209,18 @@ class CrawlService:
                     item = await adapter.detail(http, browser, item)
                 except CrawlError as error:
                     item.error = str(error)
-                    articles.append(item)
-                    await store.save(
-                        articles, state.incremental_checkpoint, state.backfill_start_at
-                    )
-                    raise
+                    if item.error == "ACCESS_RESTRICTED":
+                        item.status = "restricted"
+                    elif item.error != "EMPTY_DETAIL":
+                        if automatic:
+                            # 暂时网络故障保留空正文标记，但不消耗一次实际空正文重试。
+                            item.error = "EMPTY_DETAIL"
+                            item.count_empty_retry = False
+                        articles.append(item)
+                        await store.save(articles, None, state.backfill_start_at)
+                        raise
                 articles.append(item)
-            await store.save(articles, state.incremental_checkpoint, state.backfill_start_at)
+            await store.save(articles, None, state.backfill_start_at)
         return {"source": source, "retried": len(articles)}
 
     async def run(self, lease, payload):

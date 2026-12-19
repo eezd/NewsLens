@@ -12,6 +12,7 @@ import app.crawling.realtime as module
 from app.crawling.adapters import Article, Listing, WallstreetAdapter
 from app.crawling.coverage import completed_ranges
 from app.crawling.service import CrawlService
+from app.crawling.store import CrawlStore, content_hash
 from app.crawling.transport import CrawlError
 
 NOW = datetime(2026, 12, 11, 8, tzinfo=UTC)
@@ -169,6 +170,105 @@ async def test_single_server_error_stays_pending_without_blocking_other_articles
         assert not writes[-1][1].get("cycle_done")
 
 
+async def test_empty_retry_skips_unavailable_rows_and_saves_later_full_text(monkeypatch):
+    def detail(http, browser, item):
+        if item.source_item_id == "1":
+            raise CrawlError("EMPTY_DETAIL")
+        if item.source_item_id == "2":
+            raise CrawlError("ACCESS_RESTRICTED")
+        item.status, item.body = "ready", "正文"
+        return item
+
+    service, store, state, _, writes = setup(monkeypatch, [], detail=detail)
+    store.state = AsyncMock(return_value=state)
+    monkeypatch.setattr("app.crawling.service.CrawlStore", lambda *_: store)
+    rows = [
+        SimpleNamespace(
+            source_item_id=str(i),
+            canonical_url="https://www.cls.cn/",
+            title="标题",
+            published_at=NOW,
+        )
+        for i in (1, 2, 3)
+    ]
+    query = AsyncMock(return_value=SimpleNamespace(all=lambda: rows))
+
+    @asynccontextmanager
+    async def sessions():
+        yield SimpleNamespace(scalars=query)
+
+    service.resources, service.queue = SimpleNamespace(sessions=sessions), None
+    result = await CrawlService.details(service, None, {"source": "cls", "empty_only": True})
+    assert result["retried"] == 3
+    sql = str(
+        query.await_args.args[0].compile(dialect=dialect(), compile_kwargs={"literal_binds": True})
+    )
+    assert "EMPTY_DETAIL" in sql and "LIMIT 20" in sql and "empty_retries" in sql
+    items, checkpoint, _ = writes[0]
+    assert checkpoint is None
+    assert [item.status for item in items] == ["pending", "restricted", "ready"]
+    assert items[0].error == "EMPTY_DETAIL" and items[2].body == "正文"
+
+
+@pytest.mark.parametrize(
+    "automatic,confirmed,expected", [(True, False, 2), (True, True, 3), (False, True, 2)]
+)
+async def test_store_preserves_prior_empty_retries(monkeypatch, automatic, confirmed, expected):
+    item = article(1)
+    item.error = "EMPTY_DETAIL"
+    item.count_empty_retry = confirmed
+    existing = SimpleNamespace(
+        content_status="pending",
+        content_hash=content_hash(item),
+        raw_payload={"error": "EMPTY_DETAIL", "empty_retries": 2},
+    )
+    session = SimpleNamespace(
+        execute=AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: existing)),
+        flush=AsyncMock(),
+    )
+
+    @asynccontextmanager
+    async def begin():
+        yield session
+
+    lease = SimpleNamespace(kind="crawl_details", payload={"empty_only": automatic})
+    resources = SimpleNamespace(sessions=SimpleNamespace(begin=begin))
+    store = CrawlStore(resources, None, lease, "wallstreetcn")
+    monkeypatch.setattr(
+        store, "locked", AsyncMock(return_value=(SimpleNamespace(), SimpleNamespace()))
+    )
+    await store.save([item], None, START)
+    assert existing.raw_payload["empty_retries"] == expected
+
+
+async def test_empty_retry_network_error_does_not_consume_empty_budget(monkeypatch):
+    def detail(http, browser, item):
+        raise CrawlError("NETWORK_ERROR")
+
+    service, store, state, _, writes = setup(monkeypatch, [], detail=detail)
+    store.state = AsyncMock(return_value=state)
+    monkeypatch.setattr("app.crawling.service.CrawlStore", lambda *_: store)
+    rows = [
+        SimpleNamespace(
+            source_item_id="1",
+            canonical_url="https://www.cls.cn/",
+            title="标题",
+            published_at=NOW,
+        )
+    ]
+    query = AsyncMock(return_value=SimpleNamespace(all=lambda: rows))
+
+    @asynccontextmanager
+    async def sessions():
+        yield SimpleNamespace(scalars=query)
+
+    service.resources, service.queue = SimpleNamespace(sessions=sessions), None
+    with pytest.raises(CrawlError, match="NETWORK_ERROR"):
+        await CrawlService.details(service, None, {"source": "cls", "empty_only": True})
+    item = writes[0][0][0]
+    assert item.error == "EMPTY_DETAIL" and not item.count_empty_retry
+
+
 async def test_empty_first_window_never_fakes_baseline(monkeypatch):
     service, store, state, adapter, writes = setup(monkeypatch, [Listing([], None, exhausted=True)])
     with pytest.raises(CrawlError, match="EMPTY_REALTIME_LISTING"):
@@ -178,15 +278,23 @@ async def test_empty_first_window_never_fakes_baseline(monkeypatch):
 
 async def test_scheduler_checks_enabled_active_and_recent_jobs_before_enqueue(monkeypatch):
     statements = []
-    states = [SimpleNamespace(source=s) for s in ("wallstreetcn", "cls", "jin10")]
+    states = [
+        SimpleNamespace(source=s, backfill_start_at=NOW) for s in ("wallstreetcn", "cls", "jin10")
+    ]
 
     async def scalars(statement):
         statements.append(statement)
         return states
 
+    scalar_checks = 0
+
     async def scalar(statement):
+        nonlocal scalar_checks
         statements.append(statement)
-        return None if len(statements) == 2 else uuid4()
+        scalar_checks += 1
+        if scalar_checks in (2, 4, 6):
+            return None
+        return None if scalar_checks == 1 else uuid4()
 
     @asynccontextmanager
     async def begin():
@@ -197,9 +305,10 @@ async def test_scheduler_checks_enabled_active_and_recent_jobs_before_enqueue(mo
     monkeypatch.setattr(module, "utcnow", lambda: NOW)
     await module.RealtimeScheduler(resources, queue).tick()
     assert queue.enqueue.await_count == 1
-    assert queue.enqueue.call_args.args[0] == "crawl_incremental"
-    assert queue.enqueue.call_args.args[1]["source"] == "wallstreetcn"
-    assert "start_at" not in queue.enqueue.call_args.args[1]
+    incremental = queue.enqueue.await_args.args[0]
+    assert incremental == "crawl_incremental"
+    assert queue.enqueue.await_args.args[1]["source"] == "wallstreetcn"
+    assert "start_at" not in queue.enqueue.await_args.args[1]
     sql = [
         str(s.compile(dialect=dialect(), compile_kwargs={"literal_binds": True}))
         for s in statements
@@ -207,6 +316,35 @@ async def test_scheduler_checks_enabled_active_and_recent_jobs_before_enqueue(mo
     assert "enabled IS true" in sql[0] and "SKIP LOCKED" in sql[0]
     assert "enqueued_at >" in sql[1] and "waiting_human" in sql[1]
     assert all("crawl_backfill" not in s for s in sql)
+
+
+async def test_scheduler_checks_empty_retry_while_incremental_is_active(monkeypatch):
+    statements = []
+    state = SimpleNamespace(source="cls", backfill_start_at=NOW)
+
+    async def scalars(statement):
+        statements.append(statement)
+        return [state]
+
+    async def scalar(statement):
+        statements.append(statement)
+        return uuid4()
+
+    @asynccontextmanager
+    async def begin():
+        yield SimpleNamespace(scalars=scalars, scalar=scalar)
+
+    resources = SimpleNamespace(sessions=SimpleNamespace(begin=begin))
+    queue = SimpleNamespace(enqueue=AsyncMock())
+    monkeypatch.setattr(module, "utcnow", lambda: NOW)
+    await module.RealtimeScheduler(resources, queue).tick()
+    assert queue.enqueue.await_count == 1
+    assert queue.enqueue.await_args.args[:2] == (
+        "crawl_details",
+        {"source": "cls", "empty_only": True},
+    )
+    sql = str(statements[2].compile(dialect=dialect(), compile_kwargs={"literal_binds": True}))
+    assert "EMPTY_DETAIL" in sql and "empty_retries" in sql
 
 
 @pytest.mark.parametrize("flag", ["is_need_pay", "is_priced", "is_trial", "unshow_content_short"])

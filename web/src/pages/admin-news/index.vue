@@ -39,7 +39,7 @@ function discard() {
   const id = preview.value.id
   void operation.run(() => discardNewsApi(id, discardReason.value.trim()), () => {
     visible.value = false
-    message.value = "已确认废稿；原文及原因保留，不再补抓、分析或计为日报正文缺口。"
+    message.value = "已确认废稿；原文及原因保留，不再补抓、分析或参与日报。"
     void load()
   }, "废稿操作失败，未模拟成功")
 }
@@ -126,7 +126,7 @@ onMounted(load)
         下一页
       </el-button>
     </nav><aside class="notice">
-      一次最多提交 100 条，正文不完整时不可选择。旧分析没有评分或分类时显示未评定、未分类，不自动补分。
+      一次最多提交 100 条。受限和空正文新闻已隐藏，空正文每隔至少 15 分钟自动补抓，最多 3 次。旧分析没有评分或分类时显示未评定、未分类，不自动补分。
     </aside>
   </div>
   <el-dialog v-model="visible" title="新闻详情" width="850px" @closed="previewRequest.invalidate()">

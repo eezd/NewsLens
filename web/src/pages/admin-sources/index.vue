@@ -132,7 +132,7 @@ onBeforeUnmount(() => {
             <p v-for="(gap, index) in item.incremental_checkpoint.coverage_gaps" :key="index">
               {{ shanghaiTime(gap[0]) }} — {{ shanghaiTime(gap[1]) }}
             </p>
-            <p>官网可见窗口未衔接；记录不会自动当作已补齐，日报仍按实际覆盖证明判定。</p>
+            <p>官网可见窗口未衔接。缺口仅用于采集诊断，不阻止日报生成。</p>
           </details><div class="counts">
             <div><b>{{ item.counts.articles }}</b><span>原文</span></div><div><b>{{ item.counts.ready }}</b><span>完整正文</span></div><div><b>{{ item.counts.pending }}</b><span>待补</span></div><div><b>{{ item.counts.restricted }}</b><span>受限</span></div>
           </div><dl><div><dt>AI 来源权重</dt><dd>{{ item.weight }} / 10</dd></div><div><dt>回补起点</dt><dd>{{ shanghaiTime(item.backfill_start_at) }}</dd></div><div><dt>最近成功</dt><dd>{{ item.last_success_at ? shanghaiTime(item.last_success_at) : '尚无成功记录' }}</dd></div></dl><el-button @click="edit(item)">

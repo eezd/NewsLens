@@ -35,7 +35,7 @@ from app.core.time import utcnow
 from app.crawling.service import make_queue
 from app.db.models import Job, NewsArticle, SourceState
 from app.services.admin_queries import coverage_dto
-from app.services.news_scope import in_news_scope, news_scope_clause
+from app.services.news_scope import in_news_scope, news_scope_clause, visible_news_clause
 
 router = APIRouter(prefix="/api/v1/admin/ai")
 
@@ -214,7 +214,7 @@ async def news(request: Request, _admin: Admin):
         rows = (
             await session.scalars(
                 select(NewsArticle)
-                .where(news_scope_clause())
+                .where(news_scope_clause(), visible_news_clause())
                 .order_by(NewsArticle.published_at.desc(), NewsArticle.id)
                 .limit(100)
             )

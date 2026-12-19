@@ -216,7 +216,7 @@ class AIClient:
         self, method: str, path: str, *, body=None, params=None, budget: RequestBudget = PROBE
     ):
         try:
-            # POST 不自动重试，避免超时后重复计费。拒绝重定向，认证头不跨站。
+            # 请求层只发送一次，AI 任务网络异常由队列退避。拒绝重定向，认证头不跨站。
             async with aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=budget.seconds, connect=10), trust_env=False
             ) as session:

@@ -6,16 +6,30 @@ import json
 from datetime import datetime, timedelta
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import and_, func, select
 
 from app.core.time import utcnow
 from app.crawling.coverage import completed_ranges, merge_ranges
 from app.crawling.jin10 import ADAPTER_VERSION
 from app.crawling.transport import CrawlError
-from app.db.models import Job, SourceState
+from app.db.models import Job, NewsArticle, SourceState
+from app.services.news_scope import news_scope_clause
 
 POLL_SECONDS = 60
 REALTIME_VERSION = 1
+EMPTY_RETRY_DELAY = timedelta(minutes=15)
+EMPTY_RETRY_LIMIT = 3
+
+
+def empty_detail_due(now):
+    return and_(
+        NewsArticle.content_status == "pending",
+        NewsArticle.raw_payload["error"].astext == "EMPTY_DETAIL",
+        NewsArticle.fetched_at <= now - EMPTY_RETRY_DELAY,
+        func.coalesce(NewsArticle.raw_payload["empty_retries"].astext, "0").in_(
+            [str(i) for i in range(EMPTY_RETRY_LIMIT)]
+        ),
+    )
 
 
 class RealtimeScheduler:
@@ -42,14 +56,41 @@ class RealtimeScheduler:
                     )
                     .limit(1)
                 )
-                if existing:
-                    continue
-                await self.queue.enqueue(
-                    "crawl_incremental",
-                    {"source": state.source, "cycle_id": uuid4().hex},
-                    f"crawl:realtime:{state.source}:{int(now.timestamp()) // POLL_SECONDS}",
-                    session=session,
-                )
+                if not existing:
+                    await self.queue.enqueue(
+                        "crawl_incremental",
+                        {"source": state.source, "cycle_id": uuid4().hex},
+                        f"crawl:realtime:{state.source}:{int(now.timestamp()) // POLL_SECONDS}",
+                        session=session,
+                    )
+                # 空正文补抓与实时列表采集独立调度。实时任务持续运行时也要检查到期补抓。
+                await self.schedule_empty_details(session, state, now)
+
+    async def schedule_empty_details(self, session, state, now):
+        recent = select(Job.id).where(
+            Job.kind == "crawl_details",
+            Job.payload["source"].astext == state.source,
+            Job.status.in_(["queued", "running"]) | (Job.enqueued_at > now - EMPTY_RETRY_DELAY),
+        )
+        due = await session.scalar(
+            select(NewsArticle.id)
+            .where(
+                NewsArticle.source == state.source,
+                NewsArticle.published_at >= state.backfill_start_at,
+                news_scope_clause(),
+                empty_detail_due(now),
+                ~recent.exists(),
+            )
+            .limit(1)
+        )
+        if due:
+            bucket = int(now.timestamp() // EMPTY_RETRY_DELAY.total_seconds())
+            await self.queue.enqueue(
+                "crawl_details",
+                {"source": state.source, "empty_only": True},
+                f"crawl:empty:{state.source}:{bucket}",
+                session=session,
+            )
 
 
 async def collect_realtime(service, lease, payload, store, state):

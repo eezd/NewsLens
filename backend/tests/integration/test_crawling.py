@@ -5,13 +5,13 @@ from unittest.mock import Mock
 import pytest
 from sqlalchemy import func, select, update
 
-from app.core.time import utcnow
+from app.core.time import SHANGHAI, utcnow
 from app.crawling.adapters import Article, Listing
 from app.crawling.browser import BrowserRuntime
 from app.crawling.service import ADAPTERS, enqueue_source, make_queue
 from app.crawling.store import CrawlStore
 from app.crawling.transport import CrawlError
-from app.db.models import Job, NewsAnalysis, NewsArticle, SourceState
+from app.db.models import DailyReport, Job, NewsAnalysis, NewsArticle, SourceState
 from app.worker import execute
 
 pytestmark = pytest.mark.integration
@@ -59,11 +59,39 @@ async def test_store_idempotence_revision_fencing_and_checkpoint(integration_res
             is_current=True,
         )
         session.add(analysis)
+    old_day = item.published_at.astimezone(SHANGHAI).date()
+    new_day = old_day + timedelta(days=1)
+    async with resources.sessions.begin() as session:
+        for report_day in (old_day, new_day):
+            session.add(
+                DailyReport(
+                    report_date=report_day,
+                    revision=1,
+                    input_snapshot=[{"news_id": str(row.id)}],
+                    input_hash="c" * 64,
+                    skill_hash="s" * 64,
+                    config_hash="c" * 64,
+                    model_id="test-only",
+                    result={},
+                    coverage={},
+                    usage={},
+                    status="published",
+                    is_current=True,
+                    published_at=utcnow(),
+                )
+            )
     item.body = "Changed full text"
+    item.published_at += timedelta(days=1)
     await store.save([item], {"cursor": 3}, start)
     async with resources.sessions() as session:
         assert (await session.get(NewsArticle, row.id)).revision == 2
         assert not (await session.get(NewsAnalysis, analysis.id)).is_current
+        reports = (
+            await session.scalars(
+                select(DailyReport).where(DailyReport.report_date.in_((old_day, new_day)))
+            )
+        ).all()
+        assert reports and all(not report.is_current for report in reports)
     await queue.cancel(lease.id)
     item.body = "Stale write"
     with pytest.raises(CrawlError, match="LEASE_LOST"):

@@ -388,7 +388,7 @@ async def test_incomplete_coverage_cannot_enqueue_daily(integration_resources, i
     assert coverage.json()["data"]["complete"] is False
     report = await integration_client.post("/api/v1/admin/ai/reports/2026-12-08", headers=headers)
     assert report.status_code == 409
-    assert "不完整" in report.json()["message"]
+    assert "暂无符合条件" in report.json()["message"]
     async with integration_resources.sessions() as session:
         count = await session.scalar(select(func.count()).select_from(Job))
     assert count == 0
@@ -467,31 +467,41 @@ async def test_tick_only_queues_realtime_after_explicit_enable(
         assert jobs[0].payload["news_revision"] == 1
 
 
-async def test_tick_queues_due_daily_only_with_full_coverage(
+async def test_tick_queues_due_daily_by_publication_time_without_full_coverage(
     integration_resources, mock_upstream, monkeypatch
 ):
     import app.ai.service as ai_service_module
 
     base_url, _ = mock_upstream
-    fixed_now = utcnow()
-    today = fixed_now.astimezone(SHANGHAI).date()
+    today = utcnow().astimezone(SHANGHAI).date()
+    fixed_now = day_window(today)[0] + timedelta(hours=9)
     report_day = today - timedelta(days=1)
     await configure(CredentialStore(integration_resources), "daily", base_url)
     start, end = day_window(report_day)
     async with integration_resources.sessions.begin() as session:
         for state in (await session.scalars(select(SourceState))).all():
-            state.incremental_checkpoint = {
-                "complete": True,
-                "scanned_at": end.isoformat(),
-                "oldest_at": start.isoformat(),
-            }
+            state.backfill_start_at = start
+            state.incremental_checkpoint = {}
+        for status in ("pending", "restricted", "ready"):
+            session.add(
+                NewsArticle(
+                    source="cls",
+                    source_item_id=f"skip-{status}",
+                    canonical_url=f"https://www.cls.cn/detail/skip-{status}",
+                    title="跳过",
+                    body_text="待分析" if status == "ready" else None,
+                    published_at=end - timedelta(seconds=1),
+                    fetched_at=fixed_now,
+                    content_status=status,
+                )
+            )
         article = NewsArticle(
             source="cls",
             source_item_id="tick-daily",
             canonical_url="https://www.cls.cn/detail/tick-daily",
             title="tick 日报新闻",
             body_text="tick 日报正文",
-            published_at=start + timedelta(hours=4),
+            published_at=start,
             fetched_at=fixed_now,
             content_status="ready",
         )
@@ -517,6 +527,12 @@ async def test_tick_queues_due_daily_only_with_full_coverage(
                 is_current=True,
             )
         )
+    async with integration_resources.sessions() as session:
+        coverage, snapshot, _ = await report_inputs(session, report_day)
+        assert coverage.publishable and not coverage.complete and len(snapshot) == 1
+        assert coverage.pending_details == coverage.restricted_articles == 1
+        assert coverage.missing_analyses == 3
+        assert not (await report_inputs(session, today))[1]
     monkeypatch.setattr(ai_service_module, "utcnow", lambda: fixed_now)
     queue = JobQueue(integration_resources.sessions, {})
     register_ai(integration_resources, queue)

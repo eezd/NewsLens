@@ -234,8 +234,12 @@ async def test_daily_retains_weights_at_every_level_and_checks_snapshot(
         assert str(error.value) == "REPORT_INPUT_CHANGED"
     assert len(requests) == 3
     assert [request["final"] for request in requests] == [False, False, True]
-    assert requests[-1]["inputs"][0]["source_weights"] == {ids[0]: 1}
-    assert requests[-1]["inputs"][1]["source_weights"] == {ids[1]: 10}
+    assert requests[-1]["inputs"][0]["source_weights"] == {"N1": 1}
+    assert requests[-1]["inputs"][1]["source_weights"] == {"N2": 10}
+    assert queue.progress.call_args.args[1]["completed"][0]["source_weights"] == {
+        ids[0]: 1,
+        ids[1]: 10,
+    }
     for call in queue.progress.call_args_list:
         for node in call.args[1]["completed"]:
             assert set(node["source_weights"]) == set(node["analysis_ids"])
@@ -290,7 +294,7 @@ async def test_restored_weight_schedules_new_generation_but_not_same_generation_
         yield session
 
     async def enqueue(kind, payload, dedupe_key, *, session):
-        assert kind == "build_daily_report" and payload == data
+        assert kind == "build_daily_report" and payload == {**data, "input_hash": digest(restored)}
         if dedupe_key not in jobs:
             jobs[dedupe_key] = SimpleNamespace(id=uuid4(), status="queued")
         return jobs[dedupe_key].id

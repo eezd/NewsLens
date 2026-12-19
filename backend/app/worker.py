@@ -14,7 +14,7 @@ from app.crawling.realtime import RealtimeScheduler
 from app.crawling.service import make_queue
 from app.crawling.transport import CrawlError
 from app.db.session import resources_context
-from app.services.jobs import JobQueue, Lease
+from app.services.jobs import JobQueue, Lease, ai_retry_reason
 
 logger = logging.getLogger("newslens")
 
@@ -47,7 +47,10 @@ async def execute(queue: JobQueue, lease: Lease) -> None:
             "任务执行失败", extra={"job_id": str(lease.id), "error_type": type(error).__name__}
         )
         reason = str(error) if isinstance(error, (CrawlError, AIError)) else type(error).__name__
-        await queue.finish(lease, error=f"任务执行失败: {reason}")
+        if isinstance(error, AIError) and ai_retry_reason(lease.kind, reason):
+            await queue.finish(lease, error=reason)
+        else:
+            await queue.finish(lease, error=f"任务执行失败: {reason}")
     finally:
         work.cancel()
         pulse.cancel()

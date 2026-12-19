@@ -161,7 +161,7 @@ onBeforeUnmount(() => {
         <div class="section-heading">
           <div><span class="eyebrow">DAILY INTELLIGENCE</span><h2>{{ selectedDate }}</h2></div><span class="muted">{{ analyses?.total ?? '—' }} 条分析 · 最新优先</span>
         </div><section class="daily-panel">
-          <div><span class="eyebrow">{{ selectedDate }} · AI 日报</span><h3>每日财经归纳</h3><p>{{ selectedDay?.report_status === 'published' ? '当日日报已发布，阅读完整归纳与引用。' : '当日日报尚未发布。完整优先，次日 08:00 开始生成。' }}</p></div><router-link v-if="selectedDay?.report_status === 'published'" :to="`/daily/${selectedDate}`">
+          <div><span class="eyebrow">{{ selectedDate }} · AI 日报</span><h3>每日财经归纳</h3><p>{{ selectedDay?.report_status === 'published' ? '当日日报已发布，阅读完整归纳与引用。' : '当日日报尚未发布。次日 08:00 起汇总当日已入选的新闻。' }}</p></div><router-link v-if="selectedDay?.report_status === 'published'" :to="`/daily/${selectedDate}`">
             阅读当日日报 →
           </router-link>
         </section><p v-if="dayLoading" role="status" class="notice">

@@ -5,7 +5,7 @@ from typing import Literal
 from uuid import UUID
 
 from pydantic import TypeAdapter
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import aliased
 
@@ -22,6 +22,21 @@ from app.api.schemas import (
 )
 from app.core.time import utcnow
 from app.db.models import AppSetting, Job, SourceState
+
+AI_RETRY_ERRORS = {
+    "UPSTREAM_NETWORK_ERROR": "上游网络异常",
+    "UPSTREAM_REJECTED_REQUEST": "上游拒绝请求",
+}
+AI_NETWORK_DELAYS = (15, 60, 120, 360, 900)
+
+
+def ai_retry_reason(kind: str, error: str | None) -> str | None:
+    if kind == "build_daily_report" and error == "INCOMPLETE_RESPONSE":
+        return "日报上游响应不完整"
+    if kind in ("analyze_news", "build_daily_report") and error:
+        return AI_RETRY_ERRORS.get(error)
+    return None
+
 
 PAYLOAD_ADAPTERS = {
     "browser_login": TypeAdapter(BrowserLoginPayload),
@@ -159,7 +174,21 @@ class JobQueue:
                     )
                 )
                 .where(~source_busy)
-                .order_by(Job.priority, Job.enqueued_at, Job.id)
+                # 三源增量可能一直有积压。日报和补抓等满一个周期后和增量按先后领取。
+                .order_by(
+                    case(
+                        (
+                            and_(
+                                Job.kind.in_(["build_daily_report", "crawl_details"]),
+                                Job.available_at <= now - timedelta(seconds=60),
+                            ),
+                            10,
+                        ),
+                        else_=Job.priority,
+                    ),
+                    Job.enqueued_at,
+                    Job.id,
+                )
                 .with_for_update(skip_locked=True)
                 .limit(1)
             )
@@ -196,7 +225,15 @@ class JobQueue:
             if (
                 job.status == "waiting_human"
                 or (job.status == "running" and handler is not None and not handler.safe_to_retry)
-                or job.attempts >= job.max_attempts
+                # 仅正常归还的可重试上游错误允许超出上限。过期租约仍按原规则处理。
+                or (
+                    job.attempts >= job.max_attempts
+                    and not (
+                        job.status == "queued"
+                        and job.last_error in AI_RETRY_ERRORS
+                        and ai_retry_reason(job.kind, job.last_error)
+                    )
+                )
             ):
                 if job.status == "waiting_human" and source == "jin10":
                     state = await session.scalar(
@@ -213,6 +250,7 @@ class JobQueue:
                 job.lease_expires_at = None
                 return None
             job.status = "running"
+            job.last_error = None
             job.owner_id = owner_id
             job.lease_version += 1
             job.attempts += 1
@@ -260,12 +298,17 @@ class JobQueue:
         self, lease: Lease, *, result: dict | None = None, error: str | None = None
     ) -> bool:
         handler = self.handlers.get(lease.kind)
-        retry = (
-            error is not None
-            and handler is not None
-            and handler.safe_to_retry
-            and lease.attempts < lease.max_attempts
-        )
+        ai_retry = ai_retry_reason(lease.kind, error)
+        # 响应不完整也可能是输出预算耗尽，仅在普通尝试次数内恢复日报断点。
+        if ai_retry:
+            retry = error in AI_RETRY_ERRORS or lease.attempts < lease.max_attempts
+        else:
+            retry = (
+                error is not None
+                and handler is not None
+                and handler.safe_to_retry
+                and lease.attempts < lease.max_attempts
+            )
         values = {
             "status": "queued" if retry else "failed" if error else "succeeded",
             "result": result or {},
@@ -275,7 +318,12 @@ class JobQueue:
             "completed_at": None if retry else utcnow(),
         }
         if retry:
-            values["available_at"] = utcnow() + timedelta(seconds=min(60, 2**lease.attempts))
+            delay = (
+                AI_NETWORK_DELAYS[min(lease.attempts, len(AI_NETWORK_DELAYS)) - 1]
+                if ai_retry
+                else min(60, 2**lease.attempts)
+            )
+            values["available_at"] = utcnow() + timedelta(seconds=delay)
         async with self.sessions.begin() as session:
             changed = await session.execute(update(Job).where(self.owned(lease)).values(**values))
             return changed.rowcount == 1

@@ -1,4 +1,4 @@
-"""明确付费内容不进入新闻库。未知访问限制仍保留为完整性缺口。"""
+"""明确付费内容不进入新闻库。未知访问限制与空正文保留记录，隐藏展示。"""
 
 from sqlalchemy import and_, func, not_, or_
 
@@ -45,6 +45,16 @@ def paid_clause():
             and_(source == "jin10", products),
         ),
         False,
+    )
+
+
+def visible_news_clause():
+    return and_(
+        NewsArticle.content_status != "restricted",
+        ~and_(
+            NewsArticle.content_status == "pending",
+            NewsArticle.raw_payload["error"].astext.is_not_distinct_from("EMPTY_DETAIL"),
+        ),
     )
 
 

@@ -34,7 +34,7 @@ const skill = { revision: 2, content: "<script>not executed</script>\n# 规则�
 const job = { id: "job-1", kind: "analyze_news", source: "cls", news_title: "正在分析的新闻标题", news_published_at: "2026-11-01T00:00:00Z", status: "failed", priority: 20, attempts: 1, enqueued_at: "2026-11-01T00:00:00Z", completed_at: null, progress: {}, last_error: "UpstreamError", news_id: "news-1", report_date: null, actions: { cancel: false, retry: true, open_browser: false }, display_progress: { completed: 2, total: null, percent: null, stage: "等待上游" } }
 const analysis = { id: "analysis-1", source: "cls", source_url: "javascript:alert(1)", published_at: "2026-11-01T00:00:00Z", generated_at: "2026-11-01T01:00:00Z", result: { title: "真实夹具标题", summary: "事实摘要", key_points: ["事实"], impact: ["影响"], uncertainties: ["不确定"], tags: [], importance: null, category: null } }
 const news = { id: "news-1", title: "正文完整新闻", source: "cls", canonical_url: "https://www.cls.cn/detail/1", published_at: "2026-11-01T00:00:00Z", fetched_at: "2026-11-01T00:01:00Z", content_status: "ready", revision: 1, body_length: 210, analysis_status: "failed", analysis_id: null, summary: null, category: null, importance: null, latest_job: job }
-const coverage = () => ({ complete: true, analyses: 2, articles: 2, selected: 1, filtered: 1, enabled_sources: ["cls"], scanned_sources: ["cls"], pending_details: 0, restricted_articles: 0, missing_analyses: 0, due: true, blockers: fixture.canGenerate ? [] : ["请先测试并启用日报 AI 配置"], can_generate: fixture.canGenerate })
+const coverage = () => ({ complete: false, analyses: 2, articles: 5, selected: 1, filtered: 1, enabled_sources: ["cls"], scanned_sources: [], pending_details: 1, restricted_articles: 1, missing_analyses: 3, due: true, blockers: fixture.canGenerate ? [] : ["请先测试并启用日报 AI 配置"], can_generate: fixture.canGenerate })
 const config = { protocol: "openai_chat", base_url: "https://example.invalid/v1", model_id: "qwen3.5-2b", reasoning_effort: "off" }
 const aiState = { configured: true, enabled: false, verified: true, has_key: true, config, skill: { revision: 2, hash: "a".repeat(64) } }
 vi.mock("axios", async (importOriginal) => {
@@ -301,7 +301,7 @@ describe("stitch 页面真实契约与安全边界", () => {
     expect(view.text()).toContain("每 60 秒检查实时增量")
     expect(view.text()).toContain("历史回补始终手动触发")
     expect(view.text()).toContain("曾发现实时覆盖缺口（1 段）")
-    expect(view.text()).toContain("日报仍按实际覆盖证明判定")
+    expect(view.text()).toContain("缺口仅用于采集诊断，不阻止日报生成")
     expect(view.text()).not.toContain("设置不会自动启动采集")
   })
   it.each([1, 10])("来源权重默认5、保存%i且不改变采集或模型", async (weight) => {
@@ -576,16 +576,19 @@ describe("stitch 页面真实契约与安全边界", () => {
     await flushPromises()
     expect(query()).toEqual({ page: "1", page_size: "20" })
   })
-  it("日报门控以服务端 can_generate 为准，配置未启用时禁发任务", async () => {
+  it("日报允许跳过缺正文和缺分析的新闻，配置未启用时禁发任务", async () => {
     const view = await render("/admin/reports")
-    await click("检查来源与分析覆盖")
-    expect(view.text()).toContain("原文 2 · 已分析 2")
+    await click("查看入选情况")
+    expect(view.text()).toContain("原文 5 · 已分析 2")
+    expect(view.text()).toContain("已跳过 3 篇")
+    expect(view.text()).toContain("引用校验通过后自动发布")
+    expect(view.text()).not.toContain("覆盖未齐")
     expect(view.text()).toContain("入选 1 · 过滤 1")
     expect(view.text()).toContain("请先测试并启用日报 AI 配置")
-    expect(view.findAll("button").find(b => b.text() === "提交正式日报任务")?.attributes("disabled")).toBeDefined()
+    expect(view.findAll("button").find(b => b.text() === "生成所选日报")?.attributes("disabled")).toBeDefined()
     fixture.canGenerate = true
-    await click("检查来源与分析覆盖")
-    await click("提交正式日报任务")
+    await click("查看入选情况")
+    await click("生成所选日报")
     expect(fixture.requests.some(row => row.method === "post" && row.url.startsWith("admin/ai/reports/"))).toBe(true)
   })
   it("ai 页显示当前逐条分析队列，分页和刷新独立于配置表单", async () => {

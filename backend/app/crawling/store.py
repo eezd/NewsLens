@@ -131,18 +131,24 @@ class CrawlStore:
                 if existing is None:
                     created_id = await session.scalar(statement.returning(NewsArticle.id))
                     changed_ids.append(created_id)
-                    invalidated_days.add(item.published_at.astimezone(SHANGHAI).date())
                 elif item.status == "pending" and existing.content_status == "ready":
                     # 暂时网络失败不能用列表摘要覆盖已保存的全文。
                     existing.fetched_at = utcnow()
                 else:
+                    if item.error == "EMPTY_DETAIL":
+                        retries = existing.raw_payload.get("empty_retries", 0)
+                        if item.count_empty_retry and self.lease.payload.get("empty_only"):
+                            retries += 1
+                        if retries:
+                            values["raw_payload"]["empty_retries"] = retries
                     changed = existing.content_hash != digest
-                    if changed:
+                    # 新增与补齐的新闻没有旧引用，保留已发布日报直至新版原子替换。
+                    if changed and existing.content_status == "ready":
                         invalidated_days.update(
-                            (
+                            {
                                 existing.published_at.astimezone(SHANGHAI).date(),
                                 item.published_at.astimezone(SHANGHAI).date(),
-                            )
+                            }
                         )
                     for name, value in values.items():
                         setattr(existing, name, value)

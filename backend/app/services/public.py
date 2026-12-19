@@ -151,7 +151,8 @@ def visible_report(report: DailyReport) -> bool:
         report.status == "published"
         and report.is_current
         and report.published_at is not None
-        and Coverage.model_validate(report.coverage).complete
+        and bool(report.input_snapshot)
+        and Coverage.model_validate(report.coverage).publishable
     )
 
 

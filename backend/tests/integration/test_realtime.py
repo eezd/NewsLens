@@ -46,6 +46,100 @@ async def test_parallel_schedulers_deduplicate_and_respect_disabled_recent_sourc
         assert await session.scalar(select(func.count()).select_from(Job)) == 4
 
 
+async def test_empty_details_are_age_limited_and_stop_after_three_attempts(integration_resources):
+    resources = integration_resources
+    queue = make_queue(resources)
+    scheduler = RealtimeScheduler(resources, queue)
+    now = utcnow()
+    async with resources.sessions.begin() as session:
+        state = await session.get(SourceState, "cls")
+        state.backfill_start_at = now - timedelta(days=1)
+        row = NewsArticle(
+            source="cls",
+            source_item_id="empty",
+            canonical_url="https://www.cls.cn/detail/1",
+            title="标题",
+            published_at=now,
+            fetched_at=now,
+            content_status="pending",
+            raw_payload={"error": "EMPTY_DETAIL"},
+        )
+        session.add(row)
+        await session.flush()
+        await scheduler.schedule_empty_details(session, state, now)
+        assert not await session.scalar(select(Job.id))
+    for i in range(1, 5):
+        async with resources.sessions.begin() as session:
+            article = await session.get(NewsArticle, row.id)
+            article.fetched_at = now - timedelta(minutes=16)
+            await session.flush()
+            await scheduler.schedule_empty_details(session, state, now + timedelta(minutes=16 * i))
+        lease = await queue.claim("detail", lane="general")
+        if i == 4:
+            assert lease is None
+            break
+        assert lease.kind == "crawl_details" and lease.payload["empty_only"]
+        store = CrawlStore(resources, queue, lease, "cls")
+        item = Article("empty", row.canonical_url, "标题", now, error="EMPTY_DETAIL")
+        await store.save([item], None, state.backfill_start_at)
+        assert await queue.finish(lease, result={"retried": 1})
+        async with resources.sessions() as session:
+            assert (await session.get(NewsArticle, row.id)).raw_payload["empty_retries"] == i
+
+
+async def test_empty_retry_network_error_does_not_increment_store_counter(integration_resources):
+    resources = integration_resources
+    queue = make_queue(resources)
+    job_id = await queue.enqueue(
+        "crawl_details", {"source": "cls", "empty_only": True}, "network-empty"
+    )
+    lease = await queue.claim("network-detail", lane="general")
+    assert lease and lease.id == job_id
+    store = CrawlStore(resources, queue, lease, "cls")
+    start = (await store.state()).backfill_start_at
+    async with resources.sessions.begin() as session:
+        row = NewsArticle(
+            source="cls",
+            source_item_id="network-empty",
+            canonical_url="https://www.cls.cn/detail/1",
+            title="标题",
+            published_at=utcnow(),
+            fetched_at=utcnow(),
+            content_status="pending",
+            raw_payload={"error": "EMPTY_DETAIL"},
+        )
+        session.add(row)
+    item = Article(
+        "network-empty",
+        "https://www.cls.cn/detail/1",
+        "标题",
+        row.published_at,
+        error="EMPTY_DETAIL",
+        count_empty_retry=False,
+    )
+    await store.save([item], None, start)
+    async with resources.sessions() as session:
+        saved = await session.get(NewsArticle, row.id)
+        assert "empty_retries" not in saved.raw_payload
+    await queue.cancel(lease.id)
+
+
+@pytest.mark.parametrize("wait,expected", [(5, "crawl_incremental"), (61, "build_daily_report")])
+async def test_waiting_daily_competes_with_new_realtime_cycles(
+    integration_resources, wait, expected
+):
+    queue = make_queue(integration_resources)
+    job_id = await queue.enqueue(
+        "build_daily_report", {"report_date": "2026-12-18", "historical": True}, "daily"
+    )
+    await queue.enqueue("crawl_incremental", {"source": "cls"}, "incremental")
+    async with integration_resources.sessions.begin() as session:
+        task = await session.get(Job, job_id)
+        task.available_at = task.enqueued_at = utcnow() - timedelta(seconds=wait)
+    lease = await queue.claim("worker", lane="general")
+    assert lease.kind == expected
+
+
 async def test_confirmed_discard_survives_inflight_crawl_and_blocks_business_scope(
     integration_resources,
 ):

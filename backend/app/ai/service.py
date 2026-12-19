@@ -11,6 +11,7 @@ from sqlalchemy.orm import load_only
 from app.ai.client import DAILY_BATCH, DAILY_FINAL, MAX_INPUT_CHARS, REALTIME, AIClient
 from app.ai.config import AIConfig, AIError, CredentialStore, digest
 from app.ai.packages import daily_eligible, event_nodes, weighted_importance
+from app.ai.report_batch import REFERENCE_RULE, generate_batch
 from app.ai.skills import (
     ANALYSIS_CONTRACT,
     ANALYSIS_CONTRACT_V3,
@@ -247,13 +248,14 @@ async def report_inputs(session, day: date):
     pairs = await current_analyses(session, start, end, include_low_weight=True)
     pair_ids = {article.id for _, article in pairs}
     coverage = Coverage(
+        selection="available",
         enabled_sources=[s.source for s in states],
         scanned_sources=scanned,
         pending_details=sum(a.content_status not in ("ready", "restricted") for a in articles),
         restricted_articles=sum(a.content_status == "restricted" for a in articles),
         missing_analyses=sum(a.id not in pair_ids for a in articles),
     )
-    # 先核对分析是否齐备，再按最终星级和独立金融内容分筛选日报快照。
+    # 仅以来源发布时间归日。未采到全文、受限和未分析的记录只计入诊断。
     pairs = [(analysis, article) for analysis, article in pairs if daily_eligible(analysis.result)]
     coverage.filtered = len(pair_ids) - len(pairs)
     weights = {
@@ -397,7 +399,9 @@ class AIService:
                     raise AIError("LEASE_LOST") from None
                 system += (
                     f"\n上一次输出未通过校验（{field}: {reason}）。"
-                    "请依据原文重新生成完整 JSON，逐项检查字段类型、数量和枚举。"
+                    "请依据原文重新生成完整的单个 JSON 对象，逐项检查字段类型、数量和枚举。"
+                    "禁止 Markdown 围栏、额外说明和末尾逗号。正文中的引号使用中文弯引号，"
+                    "字符串中的换行须转义。优先精简文字并确保所有数组与对象闭合。"
                 )
         if scored:
             result["importance"] = weighted_importance(
@@ -441,7 +445,11 @@ class AIService:
             )
             await session.execute(
                 update(DailyReport)
-                .where(DailyReport.report_date == day, DailyReport.is_current.is_(True))
+                .where(
+                    DailyReport.report_date == day,
+                    DailyReport.is_current.is_(True),
+                    DailyReport.input_snapshot.contains([{"news_id": str(news_id)}]),
+                )
                 .values(is_current=False)
             )
         return {"analysis_id": str(analysis_id)}
@@ -457,11 +465,18 @@ class AIService:
             job = await session.get(Job, lease.id)
             progress = dict(job.progress)
         input_hash = digest(snapshot)
-        if progress and progress.get("input_hash") != input_hash:
+        if (payload.get("input_hash") and payload["input_hash"] != input_hash) or (
+            progress and progress.get("input_hash") != input_hash
+        ):
             raise AIError("REPORT_INPUT_CHANGED")
-        # 每层节点携带原始 analysis_ids。已完成批次持久化，可由显式重试复用。
+        # 首批网络失败时也必须保留输入约束，恢复后不得改用另一份快照。
+        if not progress and not await self.queue.progress(
+            lease, {"input_hash": input_hash, "completed": []}
+        ):
+            raise AIError("LEASE_LOST")
+        # 每层节点携带原始 analysis_ids。已完成批次持久化，重试时复用。
         system = value["skill"]["content"] + "\n" + WEIGHT_GUIDANCE
-        budget = MAX_INPUT_CHARS - len(system) - 256
+        budget = MAX_INPUT_CHARS - len(system) - len(REFERENCE_RULE) - 256
         nodes = progress.get("nodes") or event_nodes(
             inputs, fits=lambda n: len(encode([n])) <= budget
         )
@@ -476,17 +491,20 @@ class AIService:
                 raise AIError("REPORT_CANNOT_REDUCE_WITHOUT_LOSS")
             for index in range(len(completed), len(groups)):
                 group = groups[index]
-                response = await client.complete(
+                result = await generate_batch(
+                    client,
                     system,
-                    encode({"date": str(day), "final": len(groups) == 1, "inputs": group}),
-                    budget=DAILY_FINAL if len(groups) == 1 else DAILY_BATCH,
+                    day,
+                    group,
+                    len(groups) == 1,
+                    DAILY_FINAL if len(groups) == 1 else DAILY_BATCH,
+                    usage,
+                    lambda: self.queue.heartbeat(lease),
+                    summaries={item["analysis_id"]: item["result"]["summary"] for item in inputs}
+                    if len(groups) == 1
+                    else None,
                 )
                 subset = {UUID(item_id) for node in group for item_id in node["analysis_ids"]}
-                try:
-                    result = DailyReportResult.model_validate_json(response.text)
-                    result.validate_references(subset)
-                except (ValueError, ValidationError) as error:
-                    raise AIError("REPORT_SCHEMA_OR_REFERENCES_INVALID") from error
                 completed.append(
                     {
                         "analysis_ids": sorted(map(str, subset)),
@@ -498,7 +516,6 @@ class AIService:
                         "result": result.model_dump(mode="json"),
                     }
                 )
-                usage.append(response.usage)
                 if not await self.queue.progress(
                     lease,
                     {
@@ -605,12 +622,24 @@ class AIService:
                 return
             start = earliest.astimezone(SHANGHAI).date()
             today = utcnow().astimezone(SHANGHAI).date()
-            day = start
+            # 首次自动生成最近两个已到期日，避免升级时对旧库全量发起付费请求。
+            # 已经发布过的日期继续跟踪新输入，历史首次生成由管理员按日期提交。
+            latest = today - timedelta(days=1)
+            if utcnow() < report_due_at(latest):
+                latest -= timedelta(days=1)
+            previous = await session.scalars(
+                select(DailyReport.report_date)
+                .where(DailyReport.status == "published", DailyReport.report_date <= latest)
+                .distinct()
+            )
+            days = {latest, latest - timedelta(days=1), *previous}
             count = 0
-            while day < today and count < 8:
-                if utcnow() >= report_due_at(day):
+            for day in sorted(days, reverse=True):
+                if count >= 8:
+                    break
+                if day >= start:
                     coverage, snapshot, _ = await report_inputs(session, day)
-                    if coverage.complete and snapshot:
+                    if coverage.publishable and snapshot:
                         current = await session.scalar(
                             select(DailyReport).where(
                                 DailyReport.report_date == day,
@@ -632,7 +661,6 @@ class AIService:
                                 )
                                 if existing is None:
                                     count += 1
-                day += timedelta(days=1)
 
 
 def daily_payload(day, pin):
@@ -692,11 +720,11 @@ async def enqueue_daily(resources, queue, session, day, snapshot=None, *, pinned
         raise ApiError(409, "未到次日 08:00，不能生成正式日报")
     await lock_day(session, day)
     coverage, current_snapshot, _ = await report_inputs(session, day)
-    if automatic and (not coverage.complete or snapshot != current_snapshot):
+    if automatic and (not coverage.publishable or snapshot != current_snapshot):
         # 自动调度的锁前观察已过期，下一轮重新检查。
         return None
-    if not coverage.complete or not current_snapshot:
-        raise ApiError(409, "来源覆盖、全文或逐条分析不完整，不能生成正式日报")
+    if not coverage.publishable or not current_snapshot:
+        raise ApiError(409, "没有启用的来源或当天暂无符合条件的分析")
     snapshot = current_snapshot
     pin = pinned if pinned is not None else await CredentialStore(resources).pin("daily", session)
     if not pin:
@@ -716,7 +744,10 @@ async def enqueue_daily(resources, queue, session, day, snapshot=None, *, pinned
                 return None
         return existing.id
     return await queue.enqueue(
-        "build_daily_report", data, "daily:" + digest([data, snapshot]), session=session
+        "build_daily_report",
+        {**data, "input_hash": digest(snapshot)},
+        "daily:" + digest([data, snapshot]),
+        session=session,
     )
 
 

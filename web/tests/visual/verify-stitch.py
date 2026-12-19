@@ -139,13 +139,13 @@ class Fixture:
             return AI
         if path == "admin/ai/analyses":
             return {"job_ids": ["isolated-analysis-job"]}
-        coverage = {"complete": False, "analyses": 10, "articles": 12, "enabled_sources": SOURCES, "scanned_sources": SOURCES[:3], "pending_details": 1, "restricted_articles": 1, "missing_analyses": 1, "due": True, "blockers": ["金十列表覆盖尚未完成", "存在受限全文，不能以摘要冒充完整正文"], "can_generate": False}
+        coverage = {"complete": False, "analyses": 10, "articles": 12, "selected": 8, "filtered": 2, "enabled_sources": SOURCES, "scanned_sources": SOURCES[:2], "pending_details": 1, "restricted_articles": 1, "missing_analyses": 2, "due": True, "blockers": [], "can_generate": True}
         if path.endswith("/coverage"):
             return coverage
         if path.startswith("admin/ai/reports/"):
             return {"job_id": "isolated-report-job"}
         if path == "admin/reports":
-            return paged([] if self.scenario == "empty" else [{"report_date": DAY, "state": "published", "coverage": {**coverage, "complete": True}, "blockers": [], "can_generate": False, "latest_job": None, "published_report": {"id": "report-1", "revision": 1, "published_at": STAMP, "title": REPORT["result"]["title"]}}, {"report_date": "2026-12-09", "state": "incomplete", "coverage": coverage, "blockers": coverage["blockers"], "can_generate": False, "latest_job": None, "published_report": None}])
+            return paged([] if self.scenario == "empty" else [{"report_date": DAY, "state": "published", "coverage": {**coverage, "can_generate": False}, "blockers": [], "can_generate": False, "latest_job": None, "published_report": {"id": "report-1", "revision": 1, "published_at": STAMP, "title": REPORT["result"]["title"]}}, {"report_date": "2026-12-09", "state": "ready", "coverage": coverage, "blockers": coverage["blockers"], "can_generate": True, "latest_job": None, "published_report": None}])
         if path.startswith("admin/skills/"):
             if method == "POST":
                 if self.scenario == "conflict":
@@ -314,9 +314,9 @@ def main():
                         screenshot("news-detail", width)
                         page.keyboard.press("Escape")
                     if name == "reports":
-                        button("检查来源与分析覆盖")
+                        button("查看入选情况")
                         screenshot("report-coverage", width)
-                        button("预览日报")
+                        button("查看日报")
                         screenshot("report-preview", width)
                         page.keyboard.press("Escape")
                     if name == "skills":

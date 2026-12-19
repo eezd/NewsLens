@@ -5,7 +5,7 @@ const copied = ref("")
 const error = ref("")
 const feeds = [
   { key: "analyses", title: "逐条新闻分析", subtitle: "NEWS ANALYSIS", path: "/api/v1/rss/analyses.xml", description: "订阅已发布的逐条财经新闻分析，包含核心事实、市场影响与不确定性。" },
-  { key: "daily", title: "每日财经归纳", subtitle: "DAILY INTELLIGENCE", path: "/api/v1/rss/daily.xml", description: "订阅完整性检查后发布的日报，聚焦当日主题、风险与引用分析。" }
+  { key: "daily", title: "每日财经归纳", subtitle: "DAILY INTELLIGENCE", path: "/api/v1/rss/daily.xml", description: "订阅自动发布的财经日报，聚焦当日主题、风险与引用分析。" }
 ]
 function address(path: string) {
   return new URL(path, window.location.origin).href
@@ -44,7 +44,7 @@ async function copy(path: string) {
     </div><p v-if="error" role="alert" class="notice error">
       {{ error }}
     </p><aside class="notice">
-      <h3>如何使用 RSS？</h3><p>复制订阅地址，粘贴到支持 RSS 的阅读器中即可。订阅只包含真实已发布结果；暂无结果时 Feed 可以为空。日报从次日北京时间 08:00 开始生成，完整优先，发布时间可能延后。</p><p>AI 分析与归纳不构成投资建议。</p>
+      <h3>如何使用 RSS？</h3><p>复制订阅地址，粘贴到支持 RSS 的阅读器中即可。订阅只包含真实已发布结果；暂无结果时 Feed 可以为空。日报按新闻来源的发布时间归日，次日北京时间 08:00 起汇总入选分析。</p><p>AI 分析与归纳不构成投资建议。</p>
     </aside>
   </main>
 </template>

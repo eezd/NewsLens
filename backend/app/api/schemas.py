@@ -70,6 +70,7 @@ class CrawlSamplePayload(StrictModel):
 class CrawlDetailsPayload(StrictModel):
     kind: Literal["crawl_details"] = "crawl_details"
     source: Source
+    empty_only: bool = False
 
 
 class CrawlRequest(StrictModel):
@@ -98,6 +99,7 @@ class AnalyzeNewsPayload(StrictModel):
 class BuildDailyReportPayload(StrictModel):
     kind: Literal["build_daily_report"] = "build_daily_report"
     report_date: date
+    input_hash: str = Field(default="", pattern=r"^[a-f0-9]{64}$|^$")
     historical: bool = False
     config_hash: str = Field(default="", pattern=r"^[a-f0-9]{64}$|^$")
     skill_hash: str = Field(default="", pattern=r"^[a-f0-9]{64}$|^$")
