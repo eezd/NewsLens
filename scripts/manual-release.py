@@ -190,11 +190,59 @@ def observed_tags(version, auth):
     }
 
 
+# Gitea 前置代理单次请求上限 100 MiB。Skopeo 默认将整个层放在一个 PATCH 中。
+CHUNK_BYTES = 64 * 1024**2
+
+
+def upload_layer(path, digest, auth):
+    host, repository = IMAGE.split('/', 1)
+    root = 'https://' + host + '/v2'
+    basic = json.loads(Path(auth).read_bytes())['auths'][host]['auth']
+    scope = sync.encode('repository:' + repository + ':pull,push')
+    grant = sync.API(root, 'Basic ' + basic).json(
+        '/token?service=container_registry&scope=' + scope, '申请 Gitea 镜像上传权限'
+    )
+    api = sync.API(root, 'Bearer ' + grant['token'])
+    uploads = f'/{repository}/blobs/uploads/'
+    with api.open(root + uploads, '开始分块上传', method='POST', data=b'') as response:
+        upload_id = response.headers.get('Docker-Upload-UUID', '')
+        require(response.status == 202 and re.fullmatch(r'[a-zA-Z0-9_-]+', upload_id), '上传会话无效')
+    # 只使用本仓库的固定地址，不向响应中提供的其他地址转发认证信息。
+    url = root + uploads + upload_id
+    with path.open('rb') as stream:
+        offset = 0
+        while block := stream.read(CHUNK_BYTES):
+            end = offset + len(block) - 1
+            headers = {'Content-Type': 'application/octet-stream', 'Content-Range': f'{offset}-{end}'}
+            with api.open(url, '上传镜像分块', method='PATCH', data=block, headers=headers) as response:
+                require(
+                    response.status == 202 and response.headers.get('Range') == f'0-{end}', '镜像分块偏移不符'
+                )
+            offset = end + 1
+    with api.open(url + '?digest=' + digest, '确认镜像层', method='PUT', data=b'') as response:
+        require(
+            response.status == 201 and response.headers.get('Docker-Content-Digest') == digest,
+            '镜像层摘要不符',
+        )
+
+
 def publish_image(image, folder, auth):
-    ref = 'oci:' + str(folder / 'oci')
+    layout = folder / 'oci'
+    ref = 'oci:' + str(layout)
+    blobs = layout / 'blobs/sha256'
+    uploaded = set()
     for platform in sync.PLATFORMS:
         tag = image['architecture_tags'][platform]
         target = IMAGE + ':' + tag
+        manifest = json.loads((blobs / image['platforms'][platform][7:]).read_bytes())
+        for layer in manifest['layers']:
+            digest = layer['digest']
+            if layer['size'] > CHUNK_BYTES and digest not in uploaded:
+                require(re.fullmatch('sha256:[a-f0-9]{64}', digest), '镜像层摘要无效')
+                path = blobs / digest[7:]
+                require(path.stat().st_size == layer['size'], '镜像层大小不符')
+                upload_layer(path, digest, auth)
+                uploaded.add(digest)
         require(manifest_digest(target, auth) is None, '架构标签已被占用')
         sync.run(
             [

@@ -43,7 +43,7 @@ def context(run=1, branch='main'):
 
 class Registry:
     def __init__(self):
-        self.children = {p: json.dumps({'platform': p}).encode() for p in sync.PLATFORMS}
+        self.children = {p: json.dumps({'platform': p, 'layers': []}).encode() for p in sync.PLATFORMS}
         platforms = {p: 'sha256:' + digest(data) for p, data in self.children.items()}
         self.raw = json.dumps(
             {
@@ -220,6 +220,10 @@ class Server:
 
     def build(self, context, folder, *args):
         self.builds += 1
+        blobs = folder / 'oci/blobs/sha256'
+        blobs.mkdir(parents=True)
+        for child in self.registry.children.values():
+            (blobs / digest(child)).write_bytes(child)
         packages = []
         for name in sorted(sync.package_names(TAG)):
             (folder / name).write_bytes(name.encode())
@@ -609,6 +613,91 @@ class ControlTests(unittest.TestCase):
         old.sha = 'diverged'
         with self.assertRaises(RuntimeError):
             sync.select_latest([new, old], history)
+
+    def test_chunked_registry_upload(self):
+        data = b'0123456789'
+        expected = 'sha256:' + digest(data)
+        root = 'https://git.134333.xyz/v2'
+        uploads = root + '/eezd/newslens/blobs/uploads/'
+        with tempfile.TemporaryDirectory() as tmp, patch.object(release, 'CHUNK_BYTES', 4):
+            blob = Path(tmp) / 'layer'
+            blob.write_bytes(data)
+            auth = Path(tmp) / 'auth.json'
+            auth.write_text(json.dumps({'auths': {'git.134333.xyz': {'auth': 'fixture'}}}))
+            for fault in ('none', 'range', 'digest', 'session'):
+                calls = []
+
+                def handle(request, timeout, calls=calls, fault=fault):
+                    target = request.full_url
+                    method = request.get_method()
+                    calls.append(method)
+                    response = Response()
+                    response.headers = {}
+                    if method == 'GET':
+                        self.assertEqual(
+                            target,
+                            root
+                            + '/token?service=container_registry&scope=repository%3Aeezd%2Fnewslens%3Apull%2Cpush',
+                        )
+                        self.assertEqual(request.get_header('Authorization'), 'Basic fixture')
+                        return Response(b'{"token":"temp"}')
+                    self.assertEqual(request.get_header('Authorization'), 'Bearer temp')
+                    if method == 'POST':
+                        self.assertEqual(target, uploads)
+                        response.status = 202
+                        response.headers['Docker-Upload-UUID'] = (
+                            '../bad' if fault == 'session' else 'upload-1'
+                        )
+                    elif method == 'PATCH':
+                        self.assertEqual(target, uploads + 'upload-1')
+                        start = (calls.count('PATCH') - 1) * 4
+                        end = min(start + 4, len(data)) - 1
+                        self.assertEqual(request.get_header('Content-range'), f'{start}-{end}')
+                        self.assertEqual(request.data, data[start : end + 1])
+                        response.status = 202
+                        response.headers['Range'] = '0-0' if fault == 'range' else f'0-{end}'
+                    else:
+                        self.assertEqual(method, 'PUT')
+                        self.assertEqual(target, uploads + 'upload-1?digest=' + expected)
+                        response.status = 201
+                        response.headers['Docker-Content-Digest'] = 'wrong' if fault == 'digest' else expected
+                    return response
+
+                with (
+                    self.subTest(fault=fault),
+                    patch('urllib.request.OpenerDirector.open', side_effect=handle),
+                ):
+                    if fault == 'none':
+                        release.upload_layer(blob, expected, auth)
+                        self.assertEqual(calls, ['GET', 'POST', 'PATCH', 'PATCH', 'PATCH', 'PUT'])
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            release.upload_layer(blob, expected, auth)
+                        self.assertEqual(len(calls), {'range': 3, 'digest': 6, 'session': 2}[fault])
+
+    def test_layer_preload_before_skopeo(self):
+        registry = Registry()
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(release, 'CHUNK_BYTES', 4),
+            patch.object(sync, 'run', registry.run),
+            patch.object(release, 'upload_layer') as preload,
+        ):
+            folder = Path(tmp)
+            blobs = folder / 'oci/blobs/sha256'
+            blobs.mkdir(parents=True)
+            data = b'12345'
+            large = blobs / digest(data)
+            large.write_bytes(data)
+            layers = [
+                {'size': 4, 'digest': 'sha256:' + digest(b'1234')},
+                {'size': 5, 'digest': 'sha256:' + digest(data)},
+            ]
+            for value in registry.image['platforms'].values():
+                (blobs / value[7:]).write_text(json.dumps({'layers': layers}))
+            preload.side_effect = lambda *args: self.assertFalse(registry.writes)
+            release.publish_image(registry.image, folder, 'test-auth')
+            preload.assert_called_once_with(large, 'sha256:' + digest(data), 'test-auth')
 
     def test_image_error_exposes_stage_only(self):
         log = (

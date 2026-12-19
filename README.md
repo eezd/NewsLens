@@ -28,7 +28,7 @@
 - `docker` Runner 需要 DIND、支持 Linux amd64 和 arm64 的 Buildx、能单独复制 OCI 索引的 Skopeo，以及读取源码、写入 TAG、Release 和 Registry 的 `RELEASE_TOKEN`。未完成版恢复还需原任务日志和版本级包权限。两个手动工作流共用 `newslens-delivery` 并发组。被平台取消的等待请求需重新发起。
 - 联网阶段只按可信控制提交预装锁定依赖。候选项目在独立、断网、非 root 的容器中运行后端普通测试、离线 SQL 核验、前端检查、测试、构建和交叉编译。后端依赖清单与锁文件必须与控制提交一致，前端离线缓存必须包含候选依赖。新依赖需先在可信控制代码中准备好。
 - Linux、macOS、Windows 各提供 amd64 和 arm64 包，含 Go 启动器、静态网页和 [安装说明](scripts/INSTALL.md)。需 Docker 运行同版 Linux 后端，数据库及 Redis 另备。包名为 `NewsLens_<版本>_<系统>_<架构>`，Windows 用 ZIP，其余用 tar.gz。单份附件上限 32 MiB。`build.json` 记录实际验证范围，交叉编译不代表六种原生环境均已运行。
-- `git.134333.xyz/eezd/newslens` 先上传 `<版本>-amd64` 和 `<版本>-arm64`，再复制 `<版本>` 索引。逐件下载并校验附件、认证及匿名双架构清单后才转正式，最后写入并读回 `release-complete.json`。只有已验收的 `main` 版本可按提交祖先顺序推进 `latest`。没有 Git `latest` 标签。
+- `git.134333.xyz/eezd/newslens` 先上传 `<版本>-amd64` 和 `<版本>-arm64`，再复制 `<版本>` 索引。为满足代理单次请求 100 MiB 上限，超过 64 MiB 的镜像层通过 Registry 分块上传，每块核对偏移，提交整层时核对摘要。逐件下载并校验附件、认证及匿名双架构清单后才转正式，最后写入并读回 `release-complete.json`。只有已验收的 `main` 版本可按提交祖先顺序推进 `latest`。没有 Git `latest` 标签。
 - 同版已完成时复用原件。未完成时新建一次运行，填写原分支和原完整 SHA。控制器先核对旧任务终态、可信解析日志、TAG、附件和镜像归属，替代构建通过后再复核并清理该版本。证据不足、内容冲突或删除结果不明时停止，保留现场。不要直接重跑原任务来清理同一 run 的产物。
 
 本地控制器回归可用 Python 3.13 和 PyYAML 执行 `python3 -B -m unittest discover -s scripts -p 'test_*.py'`。测试使用临时 Git 仓库和模拟服务，不触发远端发布。
