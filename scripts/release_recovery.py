@@ -66,12 +66,20 @@ def evidence(api, old, current, sync):
     with api.open(api.root + f'/actions/jobs/{job["id"]}/logs', '核对原任务解析日志') as stream:
         logs = stream.read(16 * 1024**2 + 1)
     require(len(logs) <= 16 * 1024**2, '原任务日志超限，无法确认唯一凭证')
-    matches = re.findall(rb'^(\S+) NEWSLENS_RESOLVED (\{[^\r\n]+\})\r?$', logs, re.MULTILINE)
+    # Gitea 步骤时间只精确到秒，日志含小数秒。以日志中的执行组限定同秒内的步骤边界。
+    groups = list(re.finditer(rb'^\S+ ::group::Run ([^\r\n]+)', logs, re.MULTILINE))
+    resolver = [i for i, group in enumerate(groups) if group[1] == b'python3 scripts/resolve-release.py']
+    matches = list(re.finditer(rb'^(\S+) NEWSLENS_RESOLVED (\{[^\r\n]+\})\r?$', logs, re.MULTILINE))
     require(
-        len(matches) == 1 and start <= instant(matches[0][0].decode()) <= end,
-        '原发布解析证据缺失、重复或不属于可信步骤',
+        len(resolver) == len(matches) == 1 and resolver[0] + 1 < len(groups), '原发布解析证据或步骤不唯一'
     )
-    record = json.loads(matches[0][1])
+    match, index = matches[0], resolver[0]
+    require(
+        groups[index].end() < match.start() < groups[index + 1].start()
+        and start <= instant(match[1].decode()).replace(microsecond=0) <= end,
+        '原发布解析证据不属于可信步骤',
+    )
+    record = json.loads(match[2])
     fields = (
         'release_run_id',
         'release_request_id',

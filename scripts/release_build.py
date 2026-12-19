@@ -175,6 +175,27 @@ def inspect_oci(layout, raw, context, repository):
     }
 
 
+def build_image(candidate, *args):
+    try:
+        candidate.run('docker', 'buildx', 'build', '--progress=plain', *args, stderr=subprocess.PIPE)
+    except subprocess.CalledProcessError as error:
+        # 只提取固定格式的步骤编号、架构和已知错误类别，避免透传候选进程的输出。
+        log = error.stderr or ''
+        steps = dict(re.findall(r'^#(\d+) \[(linux/(?:arm64|amd64) [\w-]+ +\d+/\d+)\]', log, re.MULTILINE))
+        failed = re.search(r'^#(\d+) ERROR:', log, re.MULTILINE)
+        step = steps.get(failed[1], 'BuildKit') if failed else 'BuildKit'
+        categories = {
+            'error while loading shared libraries': '缺少动态链接库',
+            'exec format error': '缺少目标架构执行支持',
+            'no space left on device': '磁盘空间不足',
+            'Failed to download': '依赖下载失败',
+            'Permission denied': '文件权限不足',
+            'ModuleNotFoundError': '缺少 Python 模块',
+        }
+        reason = next((label for pattern, label in categories.items() if pattern in log), '构建命令失败')
+        raise RuntimeError(f'双架构镜像构建失败，{step}，{reason}，退出码 {error.returncode}') from None
+
+
 def build(context, folder, candidate, registry):
     control = Path.cwd()
     source = control / 'source'
@@ -183,10 +204,9 @@ def build(context, folder, candidate, registry):
     packages, native = check_packages(folder, context, candidate)
     runtime, layout = folder / 'runtime', folder / 'oci'
     image_context(source, control, context, runtime)
-    candidate.run(
-        'docker',
-        'buildx',
-        'build',
+    print('六个平台包已校验，开始构建 Linux 双架构镜像', flush=True)
+    build_image(
+        candidate,
         '--builder',
         candidate.ensure_builder(),
         '--platform',
@@ -200,7 +220,6 @@ def build(context, folder, candidate, registry):
         '--output',
         f'type=oci,tar=false,dest={layout}',
         str(runtime),
-        stderr=subprocess.DEVNULL,
     )
     ref = 'oci:' + str(layout)
     raw = registry.run(['skopeo', 'inspect', '--raw', ref], '检查 OCI 索引').stdout

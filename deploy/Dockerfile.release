@@ -5,7 +5,8 @@ WORKDIR /opt/newslens/backend
 ENV PATH=/opt/newslens/backend/.venv/bin:$PATH PLAYWRIGHT_BROWSERS_PATH=/opt/browsers PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-build --no-cache --no-python-downloads && \
-    playwright install --with-deps chromium && apt-get update && apt-get install -y --no-install-recommends xvfb x11vnc && \
+    apt-get update && apt-get install -y --no-install-recommends libatomic1 xvfb x11vnc && \
+    playwright install --with-deps chromium && \
     rm -rf /var/lib/apt/lists/* && chmod -R a+rX /opt/browsers && \
     useradd -m -u 10001 newslens && install -d -m 700 -o 10001 -g 10001 /opt/newslens/var/browser
 COPY app/ app/

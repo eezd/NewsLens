@@ -121,7 +121,8 @@ class Server:
             'conclusion': 'failure',
         }
         self.evidence = {'attempt': 1, 'context': copy.deepcopy(old)}
-        self.time = '2026-12-19T00:00:01Z'
+        self.time = '2026-12-19T00:00:02.0452982Z'
+        self.group = 'python3 scripts/resolve-release.py'
         self.deleted = []
         self.builds = 0
         self.after_build = None
@@ -176,7 +177,12 @@ class Server:
     def open(self, url, phase, method='GET', data=None, headers=None):
         if method == 'GET':
             assert url.endswith('/actions/jobs/11/logs')
-            return Response((self.time + ' NEWSLENS_RESOLVED ' + json.dumps(self.evidence) + '\n').encode())
+            log = (
+                f'2026-12-19T00:00:00Z ::group::Run {self.group}\n'
+                f'{self.time} NEWSLENS_RESOLVED {json.dumps(self.evidence)}\n'
+                '2026-12-19T00:00:02.0724248Z ::group::Run checkout\n'
+            )
+            return Response(log.encode())
         if method == 'DELETE':
             self.deleted.append(url)
             if '/releases/' in url:
@@ -331,6 +337,8 @@ class DeliveryTests(unittest.TestCase):
             ),
             self.assertRaises(RuntimeError),
         ):
+            self.execute(context(2))
+        with patch.object(self.api, 'group', 'unrelated'), self.assertRaises(RuntimeError):
             self.execute(context(2))
         self.api.time = '2026-12-19T00:01:00Z'
         with self.assertRaises(RuntimeError):
@@ -572,6 +580,19 @@ class ControlTests(unittest.TestCase):
         old.sha = 'diverged'
         with self.assertRaises(RuntimeError):
             sync.select_latest([new, old], history)
+
+    def test_image_error_exposes_stage_only(self):
+        log = (
+            '#18 [linux/amd64 stage-1  5/11] RUN test\n'
+            '#18 error while loading shared libraries: libatomic.so.1\n'
+            '#18 ERROR: secret-fixture\n'
+        )
+        failure = subprocess.CalledProcessError(1, ['docker'], stderr=log)
+        with patch.object(candidate, 'run', side_effect=failure), self.assertRaises(RuntimeError) as caught:
+            release.release_build.build_image(candidate, 'fixture')
+        self.assertIn('linux/amd64 stage-1  5/11', str(caught.exception))
+        self.assertIn('缺少动态链接库', str(caught.exception))
+        self.assertNotIn('secret-fixture', str(caught.exception))
 
     def test_workflow(self):
         import yaml
