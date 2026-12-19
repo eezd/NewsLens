@@ -74,10 +74,16 @@ class History(sync.Snapshot):
         tag = self.commit('refs/tags/' + context['version'])
         require(tag in (None, sha), '同名 TAG 指向其他提交')
 
-    def ensure_tag(self, version, sha):
+    def ensure_tag(self, api, version, sha):
         ref = 'refs/tags/' + version
-        if not self.commit(ref):
-            self.git('push', 'source', sha + ':' + ref, phase='创建版本 TAG')
+        existing = self.commit(ref)
+        require(existing in (None, sha), '不能重用指向其他提交的 TAG')
+        if existing is None:
+            # Gitea 的异步 Git push 事件会将同名草稿提前公开。TAG API 先同步落库，再创建草稿。
+            tag = api.json(
+                '/tags', '创建版本 TAG', method='POST', payload={'tag_name': version, 'target': sha}
+            )
+            require(tag['name'] == version and tag['commit']['sha'] == sha, 'TAG 创建响应与来源冲突')
         self.git('fetch', '--no-tags', 'source', ref + ':' + ref)
         require(self.commit(ref) == sha, '远端 TAG 与来源冲突')
 
@@ -345,7 +351,7 @@ class Release:
 
     def publish(self, build, body):
         folder, api = self.folder, self.api
-        self.history.ensure_tag(self.version, self.sha)
+        self.history.ensure_tag(api, self.version, self.sha)
         payload = {
             'tag_name': self.version,
             'target_commitish': self.sha,

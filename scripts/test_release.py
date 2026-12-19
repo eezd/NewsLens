@@ -239,7 +239,7 @@ class DeliveryTests(unittest.TestCase):
             ancestor=lambda a, b: a == b,
             commit=lambda ref: SHA,
             refresh=lambda c: None,
-            ensure_tag=lambda tag, sha: None,
+            ensure_tag=lambda api, tag, sha: None,
             notes=lambda c, r: (None, 'init'),
         )
 
@@ -471,6 +471,23 @@ class ControlTests(unittest.TestCase):
                 git('branch', '-D', 'feature/sub')
                 with self.assertRaises(RuntimeError):
                     history.refresh(ctx)
+
+    def test_tag_api_finishes_before_draft_and_existing_tag_is_reused(self):
+        history = object.__new__(release.History)
+        api = SimpleNamespace(json=lambda *a, **kw: None)
+        with (
+            patch.object(history, 'commit', side_effect=[None, SHA, SHA, SHA, 'f' * 40]),
+            patch.object(history, 'git') as git,
+            patch.object(api, 'json', return_value={'name': TAG, 'commit': {'sha': SHA}}) as request,
+        ):
+            history.ensure_tag(api, TAG, SHA)
+            history.ensure_tag(api, TAG, SHA)
+            with self.assertRaises(RuntimeError):
+                history.ensure_tag(api, TAG, SHA)
+            request.assert_called_once_with(
+                '/tags', '创建版本 TAG', method='POST', payload={'tag_name': TAG, 'target': SHA}
+            )
+            self.assertEqual([call.args[0] for call in git.call_args_list], ['fetch', 'fetch'])
 
     def test_candidate_artifacts(self):
         names = [candidate.archive_name(TAG, p) for p in candidate.PLATFORMS] + [sync.BUILD, sync.SUMS]
