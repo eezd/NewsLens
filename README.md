@@ -21,6 +21,18 @@
 - GitHub 分发目标为 [eezd/NewsLens](https://github.com/eezd/NewsLens)。普通 push 不运行 CI、发布、GitHub 同步或本机部署。手动同步从 Gitea 读取 `main` 和 `dev`，分别写入 GitHub 同名分支，保留两条分支各自的历史。未提交或未推送的代码不在同步范围内。
 - `.env`、浏览器 Profile、`var/`、`runtime/`、依赖目录和构建产物不上传。`MEMORY.md` 是本机交接记录，保留在本地；下文对它的引用用于本机运维历史，不属于新克隆仓库必需的运行文件。
 
+### 从 Gitea 手动发布
+
+将 `.gitea/workflows/release.yml`、`scripts/` 中的发布与同步控制器、启动器、安装说明和 `deploy/Dockerfile.release*` 一并安装到可信 `main` 后，在 [Gitea Actions](https://git.134333.xyz/eezd/NewsLens/actions) 选择 `Manual release (NewsLens)`。控制分支固定为 `main`，填写远端来源分支（默认 `main`），可选填该分支历史中的完整小写 SHA。实际开始执行时冻结提交，版本取提交者 UTC 日期和 SHA 前八位。发布只写 Gitea，GitHub 同步需另行手动执行。
+
+- `docker` Runner 需要 DIND、支持 Linux amd64 和 arm64 的 Buildx、能单独复制 OCI 索引的 Skopeo，以及读取源码、写入 TAG、Release 和 Registry 的 `RELEASE_TOKEN`。未完成版恢复还需原任务日志和版本级包权限。两个手动工作流共用 `newslens-delivery` 并发组。被平台取消的等待请求需重新发起。
+- 联网阶段只按可信控制提交预装锁定依赖。候选项目在独立、断网、非 root 的容器中运行后端普通测试、离线 SQL 核验、前端检查、测试、构建和交叉编译。后端依赖清单与锁文件必须与控制提交一致，前端离线缓存必须包含候选依赖。新依赖需先在可信控制代码中准备好。
+- Linux、macOS、Windows 各提供 amd64 和 arm64 包，含 Go 启动器、静态网页和 [安装说明](scripts/INSTALL.md)。需 Docker 运行同版 Linux 后端，数据库及 Redis 另备。包名为 `NewsLens_<版本>_<系统>_<架构>`，Windows 用 ZIP，其余用 tar.gz。单份附件上限 32 MiB。`build.json` 记录实际验证范围，交叉编译不代表六种原生环境均已运行。
+- `git.134333.xyz/eezd/newslens` 先上传 `<版本>-amd64` 和 `<版本>-arm64`，再复制 `<版本>` 索引。逐件下载并校验附件、认证及匿名双架构清单后才转正式，最后写入并读回 `release-complete.json`。只有已验收的 `main` 版本可按提交祖先顺序推进 `latest`。没有 Git `latest` 标签。
+- 同版已完成时复用原件。未完成时新建一次运行，填写原分支和原完整 SHA。控制器先核对旧任务终态、可信解析日志、TAG、附件和镜像归属，替代构建通过后再复核并清理该版本。证据不足、内容冲突或删除结果不明时停止，保留现场。不要直接重跑原任务来清理同一 run 的产物。
+
+本地控制器回归可用 Python 3.13 和 PyYAML 执行 `python3 -B -m unittest discover -s scripts -p 'test_*.py'`。测试使用临时 Git 仓库和模拟服务，不触发远端发布。
+
 ### 从 Gitea 手动同步 GitHub
 
 1. 首次接入时，将 `.gitea/workflows/sync-github.yml` 和 `scripts/sync-github.py` 安装到 Gitea 可信 `main`。在 GitHub 目标仓库关闭 Actions，避免两端重复运行。Gitea 需要在线的 `docker` Runner 和可用的 `RELEASE_TOKEN`、`MIRROR_TOKEN` 两个 Actions Secret。前者用于读取 Gitea 源码、草稿与原件及维护已验收镜像的 `latest`，后者使用 GitHub classic PAT，需能核对仓库与 Actions 设置、快进推送和读写 GHCR。不要把本机登录凭据写入项目。

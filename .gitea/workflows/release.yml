@@ -1,0 +1,87 @@
+name: Manual release (NewsLens)
+run-name: Release ${{ inputs.source_branch }}
+on:
+  workflow_dispatch:
+    inputs:
+      source_branch:
+        description: Remote source branch (frozen when execution starts)
+        required: true
+        default: main
+        type: string
+      source_sha:
+        description: Optional full SHA; leave empty for branch HEAD
+        required: false
+        default: ''
+        type: string
+concurrency:
+  group: newslens-delivery
+  cancel-in-progress: false
+jobs:
+  release:
+    if: gitea.ref == 'refs/heads/main'
+    runs-on: docker
+    timeout-minutes: 115
+    container:
+      image: node:24-trixie
+    steps:
+      - uses: https://github.com/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ gitea.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install release tools
+        run: |
+          set -eu
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git python3 skopeo
+          curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
+          echo "deb [signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian trixie stable" > /etc/apt/sources.list.d/docker.list
+          apt-get update
+          apt-get install -y --no-install-recommends docker-ce-cli docker-buildx-plugin
+          docker version
+          docker buildx version
+          skopeo copy --help | grep -q index-only
+      - name: Resolve source once
+        id: source
+        env:
+          SOURCE_BRANCH: ${{ inputs.source_branch }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          CONTROL_REF: ${{ gitea.ref }}
+          CONTROL_SHA: ${{ gitea.sha }}
+          CI_RUN_ID: ${{ gitea.run_id }}
+          CI_RUN_ATTEMPT: ${{ gitea.run_attempt }}
+          GITEA_RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          RELEASE_CONTEXT: ${{ runner.temp }}/newslens-release-${{ gitea.run_id }}-${{ gitea.run_attempt }}.json
+        run: python3 scripts/resolve-release.py
+      - uses: https://github.com/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ steps.source.outputs.source_sha }}
+          path: source
+          persist-credentials: false
+      - name: Build and publish fixed source once
+        env:
+          CONTROL_REF: ${{ gitea.ref }}
+          CONTROL_SHA: ${{ gitea.sha }}
+          RELEASE_CONTEXT: ${{ runner.temp }}/newslens-release-${{ gitea.run_id }}-${{ gitea.run_attempt }}.json
+          GITEA_API_URL: ${{ gitea.server_url }}/api/v1
+          GITEA_RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          CI_RUN_ID: ${{ gitea.run_id }}
+          CI_RUN_ATTEMPT: ${{ gitea.run_attempt }}
+          CI_RESOURCE_LABEL: io.newslens.ci.run=release-${{ gitea.run_id }}-${{ gitea.run_attempt }}
+          DOCKER_CONFIG: ${{ runner.temp }}/newslens-release-auth-${{ gitea.run_id }}-${{ gitea.run_attempt }}
+        run: |
+          umask 077
+          mkdir -m 700 "$DOCKER_CONFIG"
+          python3 scripts/manual-release.py
+      - name: Clean only this run
+        if: always()
+        env:
+          CI_RUN_ID: ${{ gitea.run_id }}
+          CI_RUN_ATTEMPT: ${{ gitea.run_attempt }}
+          DOCKER_CONFIG: ${{ runner.temp }}/newslens-release-auth-${{ gitea.run_id }}-${{ gitea.run_attempt }}
+        run: |
+          status=0
+          python3 scripts/release-candidate.py --cleanup || status=$?
+          rm -rf -- "$DOCKER_CONFIG"
+          rm -f -- "${{ runner.temp }}/newslens-release-${{ gitea.run_id }}-${{ gitea.run_attempt }}.json"
+          exit "$status"

@@ -257,9 +257,11 @@ class Runtime:
     def configure_git(self, source_login, target_login, gitea_token, github_token):
         config = ['[credential]', '\thelper =', '\tuseHttpPath = true',
                   '[core]', '\thooksPath = /dev/null', '[init]', '\ttemplateDir =']
-        for name, url, login, token in (
-                ('source', GITEA_GIT, source_login, gitea_token),
-                ('destination', GITHUB_GIT, target_login, github_token)):
+        credentials = [('source', GITEA_GIT, source_login, gitea_token)]
+        if target_login is not None or github_token is not None:
+            require(target_login and github_token, 'GitHub Git 凭据不完整')
+            credentials.append(('destination', GITHUB_GIT, target_login, github_token))
+        for name, url, login, token in credentials:
             path = self.directory / (name + '.credentials')
             parsed = urllib.parse.urlsplit(url)
             credential = f'https://{encode(login)}:{encode(token)}@{parsed.netloc}{parsed.path}\n'
