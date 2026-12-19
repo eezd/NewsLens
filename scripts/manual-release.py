@@ -121,13 +121,22 @@ class History(sync.Snapshot):
 
 def stable_release(item):
     assets = sync.index(item['assets'], 'name', '发布附件')
-    entries = tuple(
-        (name, a['id'], a['uuid'], a['size'], a.get('content_type'), a['browser_download_url'])
-        for name, a in sorted(assets.items())
-    )
+    # Gitea 的单附件与版本接口为同一原件生成两种下载地址。分别核对，再比较稳定身份。
+    entries = []
+    for name, asset in sorted(assets.items()):
+        identifier = str(uuid.UUID(asset['uuid']))
+        require(
+            asset['browser_download_url']
+            in (
+                f'{sync.GITEA_API.removesuffix("/api/v1")}/attachments/{identifier}',
+                f'{WEB}/releases/download/{sync.encode(item["tag_name"])}/{sync.encode(name)}',
+            ),
+            '附件下载地址与版本或 UUID 不匹配',
+        )
+        entries.append((name, asset['id'], identifier, asset['size'], asset.get('content_type')))
     return tuple(
         item[k] for k in ('id', 'tag_name', 'target_commitish', 'name', 'body', 'draft', 'prerelease')
-    ) + (entries,)
+    ) + (tuple(entries),)
 
 
 def validate_build(data, version):

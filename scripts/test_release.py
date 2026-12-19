@@ -201,11 +201,12 @@ class Server:
             'name': name,
             'size': len(content),
             'uuid': str(uuid.uuid4()),
-            'browser_download_url': 'https://example.invalid/' + name,
+            'browser_download_url': f'{release.WEB}/releases/download/{TAG}/{name}',
             'download_count': 0,
         }
         self.item['assets'].append(entry)
-        return Response(json.dumps(entry).encode())
+        single = dict(entry, browser_download_url=f'https://git.134333.xyz/attachments/{entry["uuid"]}')
+        return Response(json.dumps(single).encode())
 
     def gitea_asset(self, asset, path):
         name = asset['name']
@@ -302,7 +303,7 @@ class DeliveryTests(unittest.TestCase):
                     if field in ('body', 'id'):
                         self.api.item[field] = 'changed'
                     elif field == 'uuid':
-                        self.api.item['assets'][0]['uuid'] = 'changed'
+                        self.api.item['assets'][0]['uuid'] = str(uuid.uuid4())
                     elif field == 'digest':
                         self.registry.data[release.IMAGE + ':' + TAG + '-amd64'] = b'unknown'
                     elif field == 'run':
@@ -345,6 +346,17 @@ class DeliveryTests(unittest.TestCase):
             self.execute(context(2))
         self.assertFalse(self.api.deleted)
         self.assertEqual(self.api.builds, 1)
+
+    def test_attachment_route_must_match_version_or_uuid(self):
+        self.interrupt()
+        asset = self.api.item['assets'][0]
+        for bad in (
+            f'{release.WEB}/releases/download/other/{asset["name"]}',
+            'https://git.134333.xyz/attachments/' + str(uuid.uuid4()),
+        ):
+            with patch.dict(asset, {'browser_download_url': bad}), self.assertRaises(RuntimeError):
+                self.execute(context(2))
+        self.assertFalse(self.api.deleted)
 
     def test_invalid_proof_never_rebuilds(self):
         self.execute()
